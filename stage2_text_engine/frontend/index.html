@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>浙江文旅AI生成系统 — 视频文案分镜自动生成</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <!-- 顶部导航 -->
+    <header class="header">
+        <div class="header-inner">
+            <h1 class="logo">🏯 浙江文旅AI生成系统</h1>
+            <span class="subtitle">视频文案 · 分镜脚本 · 海报文案 — 一键生成</span>
+        </div>
+    </header>
+
+    <main class="main-container">
+        <!-- 左侧：参数输入区 -->
+        <aside class="panel panel-input">
+            <h2 class="panel-title">📋 创作参数</h2>
+
+            <form id="generateForm" class="form">
+                <!-- 城市 -->
+                <div class="form-group">
+                    <label for="city">城市 <span class="required">*</span></label>
+                    <select id="city" required>
+                        <option value="">请选择城市</option>
+                    </select>
+                </div>
+
+                <!-- 景区 -->
+                <div class="form-group">
+                    <label for="scenic_spot">景区 <span class="optional">(可选)</span></label>
+                    <select id="scenic_spot">
+                        <option value="">不指定（全景介绍）</option>
+                    </select>
+                </div>
+
+                <!-- 主题 -->
+                <div class="form-group">
+                    <label for="theme">主题 <span class="required">*</span></label>
+                    <select id="theme" required>
+                        <option value="">请选择主题</option>
+                    </select>
+                </div>
+
+                <!-- 目标人群 -->
+                <div class="form-group">
+                    <label for="target_audience">目标人群 <span class="required">*</span></label>
+                    <select id="target_audience" required>
+                        <option value="">请选择目标人群</option>
+                    </select>
+                </div>
+
+                <!-- 视频风格 -->
+                <div class="form-group">
+                    <label for="video_style">视频风格 <span class="required">*</span></label>
+                    <select id="video_style" required>
+                        <option value="">请选择视频风格</option>
+                    </select>
+                </div>
+
+                <!-- 时长 -->
+                <div class="form-group">
+                    <label for="duration">视频时长 <span class="required">*</span></label>
+                    <select id="duration" required>
+                        <option value="">请选择时长</option>
+                    </select>
+                </div>
+
+                <!-- 自定义素材 -->
+                <div class="form-group">
+                    <label for="custom_materials">自定义素材 <span class="optional">(可选)</span></label>
+                    <textarea id="custom_materials" rows="3"
+                        placeholder="补充素材描述，如：春天拍摄，突出柳树桃花；或提供额外的文字素材..."></textarea>
+                </div>
+
+                <!-- 按钮组 -->
+                <div class="form-actions">
+                    <button type="submit" id="btnGenerate" class="btn btn-primary">
+                        ✨ 生成视频文案分镜
+                    </button>
+                    <button type="button" id="btnPoster" class="btn btn-secondary">
+                        🎨 生成海报文案
+                    </button>
+                </div>
+
+                <div class="form-actions" style="margin-top: 8px;">
+                    <button type="button" id="btnLoadExample" class="btn btn-outline">
+                        📥 加载示例参数
+                    </button>
+                    <button type="button" id="btnClear" class="btn btn-outline">
+                        🗑️ 清空结果
+                    </button>
+                </div>
+            </form>
+
+            <!-- 状态提示 -->
+            <div id="statusBar" class="status-bar"></div>
+        </aside>
+
+        <!-- 右侧：结果展示区 -->
+        <section class="panel panel-output">
+            <!-- Tab切换 -->
+            <div class="tab-bar">
+                <button class="tab active" data-tab="storyboard">🎬 分镜脚本</button>
+                <button class="tab" data-tab="copywriting">📝 宣传文案</button>
+                <button class="tab" data-tab="sources">📚 RAG素材</button>
+            </div>
+
+            <!-- 分镜脚本 Tab -->
+            <div id="tab-storyboard" class="tab-content active">
+                <div id="storyboardHeader" class="result-header" style="display:none;">
+                    <h3 id="videoTitle" class="video-title"></h3>
+                    <div class="meta-tags">
+                        <span id="metaDuration" class="tag"></span>
+                        <span id="metaStyle" class="tag"></span>
+                        <span id="metaAudience" class="tag"></span>
+                    </div>
+                </div>
+                <div id="storyboardContainer" class="storyboard-container">
+                    <div class="empty-state">
+                        <div class="empty-icon">🎬</div>
+                        <p>填写左侧参数并点击生成</p>
+                        <p class="empty-hint">系统将基于RAG检索的真实浙江文旅素材<br>自动生成专业视频分镜脚本</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 宣传文案 Tab -->
+            <div id="tab-copywriting" class="tab-content" style="display:none;">
+                <div id="copywritingContent" class="copywriting-content">
+                    <div class="empty-state">
+                        <div class="empty-icon">📝</div>
+                        <p>生成后将在此显示完整宣传文案</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- RAG素材 Tab -->
+            <div id="tab-sources" class="tab-content" style="display:none;">
+                <div id="sourcesContent" class="sources-content">
+                    <div class="empty-state">
+                        <div class="empty-icon">📚</div>
+                        <p>生成后将展示RAG检索到的参考素材</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- 海报弹窗 -->
+    <div id="posterModal" class="modal" style="display:none;">
+        <div class="modal-overlay"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>🎨 海报文案</h2>
+                <button class="modal-close">&times;</button>
+            </div>
+            <div id="posterContent" class="poster-content"></div>
+        </div>
+    </div>
+
+    <!-- 加载遮罩 -->
+    <div id="loadingOverlay" class="loading-overlay" style="display:none;">
+        <div class="loading-spinner">
+            <div class="spinner"></div>
+            <p id="loadingText">AI正在创作中...</p>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
