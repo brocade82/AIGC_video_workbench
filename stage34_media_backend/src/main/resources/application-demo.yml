@@ -1,0 +1,52 @@
+server:
+  port: 8081
+  servlet:
+    encoding:
+      charset: UTF-8
+      enabled: true
+      force: true
+
+spring:
+  application:
+    name: travel-video-workbench-demo
+  datasource:
+    url: jdbc:h2:file:./data/h2/travel_video;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_ON_EXIT=FALSE
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: false
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+  servlet:
+    multipart:
+      max-file-size: 100MB
+      max-request-size: 120MB
+  web:
+    resources:
+      static-locations: file:../workbench_ui/dist/,file:../workbench_ui/,classpath:/static/
+
+wenlv:
+  api:
+    base-url: ${WENLV_API_BASE_URL:http://127.0.0.1:8080}
+
+file:
+  storage:
+    base-dir: ./data
+
+workbench:
+  rag-assets-dir: ${RAG_ASSETS_DIR:../stage2_text_engine/zj_wenlv_rag/assets/img}
+  ui-dir: ${WORKBENCH_UI_DIR:../workbench_ui}
+  media-mode: demo
+  script-fallback: true
+
+logging:
+  level:
+    com.example.travelvideo: INFO

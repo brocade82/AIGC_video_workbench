@@ -20,21 +20,23 @@ PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 os.chdir(PROJECT_ROOT)
 sys.path.insert(0, PROJECT_ROOT)
 
+from backend.config import LLM_CONFIG
+
 
 def check_env():
     """检查环境配置"""
     issues = []
 
     # 检查 LLM API Key
-    api_key = os.environ.get("LLM_API_KEY", "")
-    if not api_key or api_key == "your-api-key-here":
+    api_key = LLM_CONFIG["api_key"]
+    if not api_key:
         issues.append(
             "⚠️  LLM_API_KEY 未设置！\n"
             "   请设置环境变量，例如：\n"
             '   Windows CMD:  set LLM_API_KEY=your-key\n'
             '   Windows PS:   $env:LLM_API_KEY="your-key"\n'
             '   Linux/Mac:    export LLM_API_KEY=your-key\n'
-            "   DeepSeek 用户可在 https://platform.deepseek.com 获取 API Key"
+            "   默认调用 DeepSeek；同时可用 LLM_API_BASE 和 LLM_MODEL 切换兼容服务"
         )
 
     # 检查向量库

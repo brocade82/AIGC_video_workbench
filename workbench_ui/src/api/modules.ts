@@ -1,4 +1,10 @@
 import { http } from './http'
+import type { MediaOptions } from '@/types'
+
+export async function fetchMediaOptions() {
+  const response = await http.get<MediaOptions>('/workbench/media-options')
+  return response.data
+}
 
 export async function probeBackend() {
   try {
@@ -25,7 +31,8 @@ export async function fetchProjectDetail(projectId: number | string) {
 }
 
 export async function createProject(payload: Record<string, unknown>) {
-  const response = await http.post<any>('/workbench/projects', payload)
+  // Stage2 文案与分镜生成是同步请求，实测可能超过默认的 60 秒。
+  const response = await http.post<any>('/workbench/projects', payload, { timeout: 5 * 60 * 1000 })
   return response.data
 }
 
@@ -65,26 +72,6 @@ export async function replaceStoryboardMedia(
 
 export async function regenerateStoryboard(projectId: number | string) {
   const response = await http.post<any>(`/workbench/projects/${projectId}/regenerate-storyboard`)
-  return response.data
-}
-
-export async function generatePoster(payload: Record<string, unknown>) {
-  const response = await http.post<any>('/workbench/poster/generate', payload)
-  return response.data
-}
-
-export async function fetchPosters() {
-  const response = await http.get<any[]>('/workbench/poster/list')
-  return response.data
-}
-
-export async function updatePoster(id: number | string, payload: Record<string, unknown>) {
-  const response = await http.put<any>(`/workbench/poster/${id}`, payload)
-  return response.data
-}
-
-export async function deletePoster(id: number | string) {
-  const response = await http.delete<any>(`/workbench/poster/${id}`)
   return response.data
 }
 

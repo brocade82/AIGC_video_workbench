@@ -1,0 +1,226 @@
+package com.example.travelvideo.entity;
+
+import com.fasterxml.jackson.annotation.JsonBackReference;
+import jakarta.persistence.*;
+
+@Entity
+@Table(name = "storyboards")
+public class Storyboard {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    /**
+     * 第几幕
+     */
+    private Integer sceneNo;
+
+    /** 景别：远景/全景/中景/近景/特写 */
+    private String sceneType;
+
+    /** 转场方式 */
+    private String transition;
+
+    /**
+     * 画面提示词
+     */
+    @Column(columnDefinition = "TEXT")
+    private String visualPrompt;
+
+    /**
+     * 阶段二宣传文案中与当前镜头对应的段落，用于素材匹配与画面生成。
+     */
+    @Column(columnDefinition = "TEXT")
+    private String copywriting;
+
+    /**
+     * 配音文本
+     */
+    @Column(columnDefinition = "TEXT")
+    private String narration;
+
+    /**
+     * 情绪
+     */
+    private String emotion;
+
+    /**
+     * 字幕
+     */
+    @Column(columnDefinition = "TEXT")
+    private String subtitle;
+
+    /**
+     * 场景持续时间
+     */
+    private Integer duration;
+
+    /**
+     * 生成的图片路径
+     */
+    @Column(columnDefinition = "TEXT")
+    private String imagePath;
+
+    /**
+     * MiniMax 图生视频生成的分镜视频路径（最终合成时仅使用视频轨）
+     */
+    @Column(columnDefinition = "TEXT")
+    private String videoPath;
+
+    /**
+     * 生成的配音路径
+     */
+    @Column(columnDefinition = "TEXT")
+    private String voicePath;
+
+    /**
+     * 生成的背景音乐路径
+     */
+    @Column(columnDefinition = "TEXT")
+    private String musicPath;
+
+
+    /**
+     * 所属项目
+     */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "project_id")
+    @JsonBackReference
+    private Project project;
+
+
+    // =========================
+    // Getter / Setter
+    // =========================
+
+    public Long getId() {
+        return id;
+    }
+
+    public void setId(Long id) {
+        this.id = id;
+    }
+
+
+    public Integer getSceneNo() {
+        return sceneNo;
+    }
+
+    public void setSceneNo(Integer sceneNo) {
+        this.sceneNo = sceneNo;
+    }
+
+    public String getSceneType() {
+        return sceneType;
+    }
+
+    public void setSceneType(String sceneType) {
+        this.sceneType = sceneType;
+    }
+
+    public String getTransition() {
+        return transition;
+    }
+
+    public void setTransition(String transition) {
+        this.transition = transition;
+    }
+
+
+    public String getVisualPrompt() {
+        return visualPrompt;
+    }
+
+    public void setVisualPrompt(String visualPrompt) {
+        this.visualPrompt = visualPrompt;
+    }
+
+    public String getCopywriting() {
+        return copywriting;
+    }
+
+    public void setCopywriting(String copywriting) {
+        this.copywriting = copywriting;
+    }
+
+
+    public String getNarration() {
+        return narration;
+    }
+
+    public void setNarration(String narration) {
+        this.narration = narration;
+    }
+
+
+    public String getEmotion() {
+        return emotion;
+    }
+
+    public void setEmotion(String emotion) {
+        this.emotion = emotion;
+    }
+
+
+    public String getSubtitle() {
+        return subtitle;
+    }
+
+    public void setSubtitle(String subtitle) {
+        this.subtitle = subtitle;
+    }
+
+
+    public Integer getDuration() {
+        return duration;
+    }
+
+    public void setDuration(Integer duration) {
+        this.duration = duration;
+    }
+
+
+    public String getImagePath() {
+        return imagePath;
+    }
+
+    public void setImagePath(String imagePath) {
+        this.imagePath = imagePath;
+    }
+
+    public String getVideoPath() {
+        return videoPath;
+    }
+
+    public void setVideoPath(String videoPath) {
+        this.videoPath = videoPath;
+    }
+
+
+    public String getVoicePath() {
+        return voicePath;
+    }
+
+    public void setVoicePath(String voicePath) {
+        this.voicePath = voicePath;
+    }
+
+
+    public String getMusicPath() {
+        return musicPath;
+    }
+
+    public void setMusicPath(String musicPath) {
+        this.musicPath = musicPath;
+    }
+
+
+    public Project getProject() {
+        return project;
+    }
+
+    public void setProject(Project project) {
+        this.project = project;
+    }
+}

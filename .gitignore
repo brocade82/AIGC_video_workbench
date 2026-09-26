@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 .venv/
+stage2_text_engine/.env
 
 # Java / Maven
 target/
@@ -20,3 +21,9 @@ tools/
 # Vue / Vite
 workbench_ui/node_modules/
 workbench_ui/dist/
+
+.env
+
+# 本地保留的旧阶段三四 Git 元数据与重复工程副本
+.git-backups/
+/ai文旅自动生成项目/

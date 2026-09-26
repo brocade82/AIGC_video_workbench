@@ -35,38 +35,57 @@
 | duration | string | 是 | 15s/30s/60s/90s/3min |
 | custom_materials | string | 否 | 自定义补充素材文本 |
 
-**响应格式**
+**响应格式（直接返回对象，不再套 `code/data`）**
 ```json
 {
-  "code": 0,
-  "message": "success",
-  "data": {
-    "title": "人间天堂·诗画西湖",
-    "total_duration": "30s",
-    "target_audience": "年轻人",
-    "style": "唯美抒情",
-    "city": "杭州",
-    "scenic_spot": "西湖",
-    "copywriting": "在杭州，有一座湖...",
-    "storyboard": [
-      {
-        "shot_id": 1,
-        "duration": "3s",
-        "scene_type": "远景",
-        "visual_description": "无人机航拍西湖全景，晨雾缭绕，三面云山环抱",
-        "narration": "在杭州，有一座湖，藏着江南最美的诗意",
-        "bgm_style": "轻柔古筝渐入",
-        "transition": "淡入"
-      }
-    ],
-    "rag_sources": [
-      {
-        "material_name": "西湖",
-        "scene_type": "景区推荐",
-        "snippet": "西湖，世界文化遗产、国家5A级景区..."
-      }
-    ]
-  }
+  "schema_version": "2.0",
+  "title": "人间天堂·诗画西湖",
+  "total_duration": "30s",
+  "total_duration_seconds": 30,
+  "target_audience": "年轻人",
+  "style": "唯美抒情",
+  "city": "杭州",
+  "scenic_spot": "西湖",
+  "copywriting": "完整宣传文案",
+  "bgm_style": "轻柔古筝",
+  "storyboard": [
+    {
+      "shot_id": 1,
+      "duration": "5s",
+      "duration_seconds": 5,
+      "scene_type": "远景",
+      "visual_description": "无人机航拍西湖全景，晨雾缭绕",
+      "copywriting": "晨雾初起，西湖像一幅未干的水墨。",
+      "narration": "晨雾初起，西湖像一幅未干的水墨。",
+      "subtitle_zh": "晨雾初起，西湖像一幅未干的水墨。",
+      "subtitle_en": "Morning mist turns West Lake into a living ink painting.",
+      "emotion": "轻柔",
+      "bgm_style": "轻柔古筝渐入",
+      "transition": "dissolve",
+      "transition_duration_ms": 450,
+      "camera_movement": "航拍缓慢推进",
+      "search_query": "西湖 清晨 薄雾 航拍",
+      "continuity": {"time_of_day": "清晨", "weather": "薄雾"},
+      "candidate_images": [
+        {
+          "local_path": "img/pexels/example.jpg",
+          "image_url": "/assets/img/pexels/example.jpg",
+          "photographer": "Pexels Photographer",
+          "url": "https://www.pexels.com/photo/example/",
+          "score": 0.62
+        }
+      ]
+    }
+  ],
+  "rag_sources": [
+    {
+      "source_id": "rag-001",
+      "material_name": "西湖",
+      "scene_type": "景区推荐",
+      "snippet": "西湖，世界文化遗产、国家5A级景区...",
+      "score": 0.44
+    }
+  ]
 }
 ```
 
@@ -161,5 +180,5 @@
 ### GET /api/health
 
 ```json
-{"status": "ok", "rag_loaded": true, "model_configured": true}
+{"status": "ok", "rag_loaded": true, "image_index_ready": true, "model_configured": true}
 ```

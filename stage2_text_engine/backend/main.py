@@ -22,7 +22,7 @@ import uvicorn
 import logging
 
 from backend.config import (
-    CITIES, SCENIC_SPOTS, THEMES, TARGET_AUDIENCES, VIDEO_STYLES, DURATIONS,
+    CITIES, SCENIC_SPOTS, INTANGIBLE_ITEMS, THEMES, TARGET_AUDIENCES, VIDEO_STYLES, DURATIONS,
     LLM_CONFIG,
 )
 from backend.storyboard_schema import (
@@ -58,17 +58,24 @@ app.add_middleware(
 @app.get("/api/health")
 async def health():
     rag_loaded = False
+    image_index_ready = False
     try:
         rag_service = get_rag_service()
         rag_service._ensure_loaded()
         rag_loaded = True
     except Exception:
         pass
+    try:
+        from backend.pexels_search import EMB_PATH, RECORDS_PATH
+        image_index_ready = os.path.exists(EMB_PATH) and os.path.exists(RECORDS_PATH)
+    except Exception:
+        pass
 
     return {
         "status": "ok",
         "rag_loaded": rag_loaded,
-        "model_configured": LLM_CONFIG["api_key"] != "your-api-key-here",
+        "image_index_ready": image_index_ready,
+        "model_configured": bool(LLM_CONFIG["api_key"]),
     }
 
 
@@ -84,12 +91,23 @@ async def api_generate(req: GenerateRequest):
 
     try:
         result = generate_storyboard(req)
-        return result
     except FileNotFoundError as e:
         raise HTTPException(status_code=503, detail=f"RAG索引未就绪：{str(e)}")
     except Exception as e:
         logger.exception("生成失败")
         raise HTTPException(status_code=500, detail=f"生成失败：{str(e)}")
+
+    # 图片索引不可用时只跳过候选配图，不影响主文案分镜链路。
+    try:
+        from backend.pexels_search import get_image_search
+        matched = get_image_search().match_shots(result.storyboard, top_k=3)
+        image_map = {item["shot_id"]: item["images"] for item in matched}
+        for shot in result.storyboard:
+            shot.candidate_images = image_map.get(shot.shot_id, [])
+    except Exception as e:
+        logger.warning("分镜候选配图跳过：%s", e)
+
+    return result
 
 
 # ============================================================
@@ -135,12 +153,21 @@ async def api_options():
         "data": {
             "cities": CITIES,
             "scenic_spots": SCENIC_SPOTS,
+            "intangible_items": INTANGIBLE_ITEMS,
             "themes": THEMES,
             "target_audiences": TARGET_AUDIENCES,
             "video_styles": VIDEO_STYLES,
             "durations": DURATIONS,
         },
     }
+
+
+# ============================================================
+# 本地文旅图片静态服务 —— 必须先于根路径前端挂载
+# ============================================================
+ASSET_IMG_DIR = os.path.join(PROJECT_ROOT, "zj_wenlv_rag", "assets", "img")
+if os.path.exists(ASSET_IMG_DIR):
+    app.mount("/assets/img", StaticFiles(directory=ASSET_IMG_DIR), name="assets_img")
 
 
 # ============================================================

@@ -59,27 +59,58 @@ STORYBOARD_SYSTEM = """你是一位专业的影视分镜师，精通宣传片、
 你需要将给定的宣传文案拆分为专业的视频分镜脚本。
 
 要求：
-1. 每个镜头都标注：景别、时长、画面描述、旁白/台词、配乐风格、转场方式
+1. 每个镜头都独立标注：景别、画面描述、本镜头文案、旁白/台词、字幕、配乐、转场和镜头运动
 2. 景别多样化：远景→全景→中景→近景→特写穿插使用，避免单调
-3. 时长分配合理：重点画面给更多时间，过渡画面精简
+3. 每个镜头的 copywriting 和 narration 只能包含当前镜头内容，不得放入整篇脚本
 4. 画面描述具体可执行：包含构图、色彩、运动方向、光线氛围
 5. 配乐与画面情绪同步
-6. 转场自然流畅，标注具体转场方式
+6. transition 只能使用 cut、fade、dissolve、slideleft、slideright
+7. continuity 需约束地点、时段、天气、主体状态和运动方向，避免相邻镜头跳变
+8. 每个镜头必须同时提供非空的 subtitle_zh 和 subtitle_en；英文必须准确翻译中文，不得省略任一语言
 
 镜头数量参考：{shot_count_range}个
 
-请严格按照以下JSON格式输出（只输出JSON数组，不要其他内容）：
-[
+请严格按照以下JSON格式输出（只输出JSON对象，不要其他内容）：
+{"shots": [
   {
     "shot_id": 1,
-    "duration": "3s",
     "scene_type": "远景",
     "visual_description": "无人机航拍，清晨薄雾中西湖全景缓缓展开，苏堤如绿色丝带横贯湖面，柔和的暖金色晨光照亮远山轮廓",
+    "copywriting": "清晨薄雾中的西湖被第一缕阳光唤醒。",
     "narration": "在杭州，有一座湖，藏着江南最美的诗意",
+    "subtitle_zh": "在杭州，有一座湖，藏着江南最美的诗意",
+    "subtitle_en": "In Hangzhou, a lake holds the poetry of Jiangnan.",
+    "emotion": "轻柔",
     "bgm_style": "轻柔古筝散音渐入，伴随环境鸟鸣",
-    "transition": "淡入"
+    "transition": "dissolve",
+    "transition_note": "利用湖面高光自然叠化",
+    "camera_movement": "航拍缓慢推进",
+    "search_query": "西湖 清晨 薄雾 航拍",
+    "continuity": {
+      "location": "西湖湖面",
+      "time_of_day": "清晨",
+      "weather": "薄雾",
+      "subject": "木质游船",
+      "subject_state": "从右向左驶入",
+      "screen_direction": "right_to_left",
+      "previous_shot_relation": "开场镜头"
+    }
   }
-]
+]}
+"""
+
+BILINGUAL_SUBTITLE_REPAIR_SYSTEM = """你是一位专业的中英双语字幕翻译与校对员。
+请只补齐输入中缺失的中文字幕或英文字幕，保持原意、地名和文化专名准确，不得增加新事实。
+中文字幕应自然凝练，英文字幕应适合文旅短片阅读。
+
+严格输出以下 JSON，不要输出解释：
+{"shots": [
+  {
+    "repair_id": 0,
+    "subtitle_zh": "非空中文字幕",
+    "subtitle_en": "Non-empty English subtitle"
+  }
+]}
 """
 
 POSTER_SYSTEM = """你是一位资深的海报文案设计师，擅长为文旅宣传创作抓人眼球的标题和文案。
@@ -120,7 +151,10 @@ def _call_llm(system_prompt: str, user_prompt: str, response_format: str = "json
         max_tokens=LLM_CONFIG["max_tokens"],
         response_format={"type": response_format},
     )
-    return response.choices[0].message.content
+    content = response.choices[0].message.content
+    if not content:
+        raise RuntimeError("LLM 未返回可解析的 JSON 内容")
+    return content
 
 
 def _parse_json(text: str) -> dict:
@@ -131,6 +165,121 @@ def _parse_json(text: str) -> dict:
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
     return json.loads(text)
+
+
+DURATION_SECONDS = {"15s": 15, "30s": 30, "60s": 60, "90s": 90, "3min": 180}
+TRANSITION_DURATION_MS = {
+    "cut": 40,
+    "fade": 450,
+    "dissolve": 450,
+    "slideleft": 350,
+    "slideright": 350,
+}
+
+
+def _normalize_transition(value: str, is_last: bool = False) -> str:
+    if is_last:
+        return "cut"
+    raw = str(value or "").strip().lower()
+    if raw in TRANSITION_DURATION_MS:
+        return raw
+    if "叠" in raw or "溶" in raw:
+        return "dissolve"
+    if "淡" in raw:
+        return "fade"
+    if "左" in raw and ("滑" in raw or "移" in raw):
+        return "slideleft"
+    if "右" in raw and ("滑" in raw or "移" in raw):
+        return "slideright"
+    return "cut"
+
+
+def _split_copywriting(copywriting: str) -> list[str]:
+    return [part.strip() for part in re.split(r"(?i)\s*/shot/\s*", copywriting or "") if part.strip()]
+
+
+def _emotion_for(style: str, index: int) -> str:
+    if "活泼" in style or "快剪" in style:
+        return "欢快" if index % 2 == 0 else "明快"
+    if "大气" in style or "磅礴" in style or "科技" in style:
+        return "激昂" if index % 2 == 0 else "庄重"
+    return "轻柔" if index % 2 == 0 else "温暖"
+
+
+def _clean_text(value) -> str:
+    """把 LLM 的 null 等非文本空值统一为真正的空字符串。"""
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _ensure_bilingual_subtitles(shots_list: list[dict]) -> list[dict]:
+    """
+    保证每个分镜同时具备中英文字幕。
+
+    中文缺失但旁白存在时直接使用旁白；其余缺失项交给阶段二文本模型一次性补译。
+    补译结果仍不完整时立即终止，禁止单语分镜进入后续媒体生成阶段。
+    """
+    normalized_shots: list[dict] = []
+    missing: list[dict] = []
+
+    for index, raw_shot in enumerate(shots_list):
+        if not isinstance(raw_shot, dict):
+            raise RuntimeError(f"第 {index + 1} 个分镜格式无效，无法校验双语字幕")
+
+        shot = dict(raw_shot)
+        narration = _clean_text(shot.get("narration"))
+        subtitle_zh = _clean_text(shot.get("subtitle_zh")) or narration
+        subtitle_en = _clean_text(shot.get("subtitle_en"))
+        shot["subtitle_zh"] = subtitle_zh
+        shot["subtitle_en"] = subtitle_en
+        normalized_shots.append(shot)
+
+        if not subtitle_zh or not subtitle_en:
+            missing.append({
+                "repair_id": index,
+                "narration": narration,
+                "copywriting": _clean_text(shot.get("copywriting")),
+                "subtitle_zh": subtitle_zh,
+                "subtitle_en": subtitle_en,
+            })
+
+    if missing:
+        logger.warning("检测到 %s 个分镜的双语字幕不完整，启动批量补译", len(missing))
+        repair_prompt = (
+            "请补齐下列分镜缺失的语言，并为每项同时返回非空 subtitle_zh 和 subtitle_en。"
+            "已有字幕不得改变含义：\n"
+            + json.dumps({"shots": missing}, ensure_ascii=False)
+        )
+        repaired_raw = _call_llm(BILINGUAL_SUBTITLE_REPAIR_SYSTEM, repair_prompt)
+        repaired_data = _parse_json(repaired_raw)
+        repaired_items = repaired_data.get("shots", []) if isinstance(repaired_data, dict) else []
+        repaired_by_id = {
+            item.get("repair_id"): item
+            for item in repaired_items
+            if isinstance(item, dict) and isinstance(item.get("repair_id"), int)
+        }
+
+        for item in missing:
+            repair_id = item["repair_id"]
+            repair = repaired_by_id.get(repair_id, {})
+            shot = normalized_shots[repair_id]
+            if not shot["subtitle_zh"]:
+                shot["subtitle_zh"] = _clean_text(repair.get("subtitle_zh"))
+            if not shot["subtitle_en"]:
+                shot["subtitle_en"] = _clean_text(repair.get("subtitle_en"))
+
+    incomplete = [
+        index + 1
+        for index, shot in enumerate(normalized_shots)
+        if not _clean_text(shot.get("subtitle_zh"))
+        or not _clean_text(shot.get("subtitle_en"))
+    ]
+    if incomplete:
+        shot_numbers = "、".join(str(number) for number in incomplete)
+        raise RuntimeError(f"分镜 {shot_numbers} 的双语字幕补齐失败，已停止生成以避免单语成片")
+
+    return normalized_shots
 
 
 # ============================================================
@@ -163,13 +312,18 @@ def generate_storyboard(req: GenerateRequest) -> GenerateResponse:
         query=f"{req.city} {req.scenic_spot or ''} {req.theme}",
         top_k=5,
     )
+    search_query = f"{req.city} {req.scenic_spot or ''} {req.theme}".strip()
     rag_sources = [
         RagSource(
+            source_id=f"rag-{i:03d}",
             material_name=r["material_name"],
             scene_type=r["scene_type"],
             snippet=r["content"][:200] + "..." if len(r["content"]) > 200 else r["content"],
+            source_uri=f"material://{r['material_name']}",
+            score=r.get("score", 0.0),
+            search_query=search_query,
         )
-        for r in raw_results
+        for i, r in enumerate(raw_results, 1)
     ]
 
     # 构建用户需求摘要
@@ -231,10 +385,10 @@ def generate_storyboard(req: GenerateRequest) -> GenerateResponse:
 完整文案（以 /shot/ 分隔各镜头）：
 {copywriting}
 
-请将以上文案拆分为 {shot_count_range} 个镜头的专业分镜脚本（JSON数组格式）。
+请将以上文案拆分为 {shot_count_range} 个镜头的专业分镜脚本（JSON对象中的 shots 数组）。
 确保画面描述基于RAG素材中的真实场景，配乐风格贴合{req.video_style}风格。
 """
-    storyboard_raw = _call_llm(STORYBOARD_SYSTEM, storyboard_prompt)
+    storyboard_raw = _call_llm(storyboard_system, storyboard_prompt)
     shots_data = _parse_json(storyboard_raw)
 
     # 确保是数组
@@ -244,29 +398,72 @@ def generate_storyboard(req: GenerateRequest) -> GenerateResponse:
     else:
         shots_list = shots_data
 
-    storyboard = [
-        StoryboardShot(
-            shot_id=s.get("shot_id", i + 1),
-            duration=s.get("duration", "3s"),
-            scene_type=s.get("scene_type", "中景"),
-            visual_description=s.get("visual_description", ""),
-            narration=s.get("narration", ""),
-            bgm_style=s.get("bgm_style", ""),
-            transition=s.get("transition", "切"),
+    if not shots_list:
+        raise RuntimeError("分镜智能体未返回任何镜头")
+
+    shots_list = _ensure_bilingual_subtitles(shots_list)
+
+    total_seconds = DURATION_SECONDS.get(req.duration, 30)
+    base_duration, remainder = divmod(total_seconds, len(shots_list))
+    copywriting_segments = _split_copywriting(copywriting)
+    storyboard = []
+    for i, shot_data in enumerate(shots_list):
+        narration = _clean_text(shot_data.get("narration"))
+        shot_copywriting = _clean_text(shot_data.get("copywriting"))
+        if not shot_copywriting and i < len(copywriting_segments):
+            shot_copywriting = copywriting_segments[i]
+        if not shot_copywriting:
+            shot_copywriting = narration
+
+        subtitle_zh = _clean_text(shot_data.get("subtitle_zh"))
+        subtitle_en = _clean_text(shot_data.get("subtitle_en"))
+        subtitle = f"{subtitle_zh}||{subtitle_en}"
+        transition = _normalize_transition(
+            shot_data.get("transition", "cut"),
+            is_last=i == len(shots_list) - 1,
         )
-        for i, s in enumerate(shots_list)
-    ]
+        duration_seconds = base_duration + (1 if i < remainder else 0)
+        visual_description = str(shot_data.get("visual_description", "")).strip()
+        continuity = shot_data.get("continuity")
+        if not isinstance(continuity, dict):
+            continuity = {}
+
+        storyboard.append(StoryboardShot(
+            shot_id=i + 1,
+            duration=f"{duration_seconds}s",
+            duration_seconds=float(duration_seconds),
+            scene_type=shot_data.get("scene_type", "中景"),
+            visual_description=visual_description,
+            copywriting=shot_copywriting,
+            narration=narration,
+            subtitle=subtitle,
+            subtitle_zh=subtitle_zh,
+            subtitle_en=subtitle_en,
+            emotion=shot_data.get("emotion") or _emotion_for(req.video_style, i),
+            bgm_style=shot_data.get("bgm_style", ""),
+            transition=transition,
+            transition_duration_ms=TRANSITION_DURATION_MS[transition],
+            transition_note=shot_data.get("transition_note", ""),
+            camera_movement=shot_data.get("camera_movement", "固定"),
+            search_query=shot_data.get("search_query")
+                or f"{req.scenic_spot or req.city} {visual_description[:60]}",
+            rag_source_ids=[],
+            continuity=continuity,
+        ))
 
     logger.info(f"生成分镜 {len(storyboard)} 个镜头，完成！")
 
     return GenerateResponse(
+        schema_version="2.0",
         title=title,
         total_duration=req.duration,
+        total_duration_seconds=float(total_seconds),
         target_audience=req.target_audience,
         style=req.video_style,
         city=req.city,
         scenic_spot=req.scenic_spot or "",
-        copywriting=copywriting.replace("/shot/", "\n"),
+        copywriting="\n".join(copywriting_segments) if copywriting_segments else copywriting,
+        bgm_style=storyboard[0].bgm_style if storyboard else "",
         storyboard=storyboard,
         rag_sources=rag_sources,
     )

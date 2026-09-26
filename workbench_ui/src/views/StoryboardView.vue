@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { Check, Film, Microphone, Picture, Refresh, Switch } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
+import { Check, Film, Refresh, Switch } from '@element-plus/icons-vue'
 import { useTaskStore } from '@/stores/tasks'
 import { useComplianceStore } from '@/stores/compliance'
-import { evaluateLicense } from '@/stores/assets'
 import SceneThumb from '@/components/SceneThumb.vue'
 import StageProgress from '@/components/StageProgress.vue'
 import StatusTag from '@/components/StatusTag.vue'
-import { replaceStoryboardMedia } from '@/api/modules'
 import { emotions, musicStyles } from '@/utils/mock'
 import { checkShot, highestSeverity } from '@/utils/safety'
 import type { StoryboardShot } from '@/types'
@@ -26,7 +24,6 @@ const editing = ref<StoryboardShot[]>([])
 const originalShots = ref<StoryboardShot[]>([])
 const selectedSeq = ref(1)
 const canEdit = computed(() => task.value?.status === 'completed')
-const replacementSource = ref('浙江省文化和旅游厅官方素材库')
 
 const selectedShot = computed(() => editing.value.find((s) => s.seq === selectedSeq.value) ?? editing.value[0] ?? null)
 const selectedFindings = computed(() => (selectedShot.value ? checkShot(selectedShot.value) : []))
@@ -84,7 +81,7 @@ async function save() {
     const original = originalShots.value.find((item) => item.id === shot.id)
     if (!original) continue
     if (original.voiceover !== shot.voiceover || original.emotion !== shot.emotion) shot.voicePath = ''
-    if (original.visual !== shot.visual) shot.imagePath = ''
+    if (original.visual !== shot.visual || original.script !== shot.script) shot.imagePath = ''
   }
   complianceStore.runSafetyCheck(selectedShot.value ?? { script: '', voiceover: '', visual: '' }, `任务 ${task.value.id}`)
   const saved = await taskStore.saveShots(task.value.id, editing.value)
@@ -94,43 +91,6 @@ async function save() {
   }
   originalShots.value = task.value.shots.map((s) => ({ ...s }))
   ElMessage.success('分镜已保存并通过合规校验')
-}
-
-async function replaceAsset(shot: StoryboardShot, file: File, type: 'image' | 'audio') {
-  const result = evaluateLicense(file.name, type, replacementSource.value)
-  if (result.status !== 'authorized') {
-    ElMessage.warning(`素材授权校验未通过：${result.reason}`)
-    complianceStore.addLog(`镜头 ${shot.seq} 替换素材被拦截：${result.reason}`, 'warning')
-    return
-  }
-  try {
-    const kind = type === 'image' ? 'image' : 'voice'
-    const uploaded = await replaceStoryboardMedia(shot.id, file, kind, replacementSource.value)
-    if (kind === 'image') {
-      shot.imageUrl = uploaded.imageUrl || shot.imageUrl
-      shot.imagePath = uploaded.imagePath || ''
-      shot.sceneKey = 'lake'
-    } else {
-      shot.voiceUrl = uploaded.voiceUrl || shot.voiceUrl
-      shot.voicePath = uploaded.voicePath || ''
-    }
-    shot.license = result.meta
-    shot.audioSync = true
-    if (task.value) {
-      const shotIndex = task.value.shots.findIndex((item) => item.id === shot.id)
-      if (shotIndex >= 0) {
-        task.value.shots[shotIndex] = { ...task.value.shots[shotIndex], ...shot }
-      }
-    }
-    const originalIndex = originalShots.value.findIndex((item) => item.id === shot.id)
-    if (originalIndex >= 0) {
-      originalShots.value[originalIndex] = { ...originalShots.value[originalIndex], ...shot }
-    }
-    complianceStore.addLog(`镜头 ${shot.seq} 已上传替换${type === 'image' ? '画面' : '配音'}素材，授权凭证有效`)
-    ElMessage.success(`${type === 'image' ? '画面' : '配音'}已上传并写入当前分镜`)
-  } catch {
-    ElMessage.error(`${type === 'image' ? '画面' : '配音'}上传失败，请确认后端已重启`)
-  }
 }
 
 async function regenerateShot(shot: StoryboardShot) {
@@ -169,27 +129,6 @@ function stopPreview() {
   if (previewTimer) window.clearInterval(previewTimer)
   previewTimer = null
   previewProgress.value = 0
-}
-
-async function confirmReplaceSource(shot: StoryboardShot, type: 'image' | 'audio') {
-  try {
-    const { value } = await ElMessageBox.prompt(
-      type === 'image' ? '输入画面素材来源（如：浙江省文化和旅游厅官方素材库）' : '输入配音素材来源',
-      '素材授权校验',
-      { inputValue: replacementSource.value, inputPlaceholder: '来源将参与授权校验' }
-    )
-    replacementSource.value = value
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.accept = type === 'image' ? 'image/*' : 'audio/*'
-    input.onchange = async () => {
-      const file = input.files?.[0]
-      if (file) await replaceAsset(shot, file, type)
-    }
-    input.click()
-  } catch {
-    // 用户取消
-  }
 }
 
 onUnmounted(stopPreview)
@@ -251,8 +190,8 @@ onUnmounted(stopPreview)
       <section class="band">
         <div class="band-title">
           <div>
-            <h2>镜头编辑与素材替换</h2>
-            <p class="sub">修改后保存将触发文案、画面、音频重新联动，替换素材先通过授权校验</p>
+            <h2>镜头编辑</h2>
+            <p class="sub">修改后保存分镜，重新成片时将根据最新文案、画面描述和配音台词生成素材</p>
           </div>
           <el-button type="primary" :icon="Check" :disabled="!canEdit" @click="save">保存分镜</el-button>
         </div>
@@ -317,8 +256,6 @@ onUnmounted(stopPreview)
               <div class="mono muted">SHA-256：{{ selectedShot.watermark?.digest || '待生成' }}</div>
             </div>
             <div class="shot-actions">
-              <el-button size="small" :icon="Picture" @click="confirmReplaceSource(selectedShot, 'image')">替换画面</el-button>
-              <el-button size="small" :icon="Microphone" @click="confirmReplaceSource(selectedShot, 'audio')">替换配音</el-button>
               <el-button size="small" type="primary" plain :icon="Refresh" @click="regenerateShot(selectedShot)">重新生成</el-button>
             </div>
           </div>

@@ -8,6 +8,22 @@
 const API_BASE = window.location.origin;
 let currentResult = null; // 缓存当前生成结果
 
+const DEFAULT_ASSET_CATALOG = {
+    city: ['杭州', '宁波', '温州', '嘉兴', '湖州', '绍兴', '金华', '衢州', '舟山', '台州', '丽水'],
+    intangible: ['东阳木雕', '杭罗织造技艺', '湖笔制作技艺', '金华火腿腌制技艺', '蓝夹缬技艺', '龙泉宝剑锻制技艺', '龙泉青瓷烧制技艺', '瓯塑', '青田石雕', '庆元木拱桥传统营造技艺', '绍兴黄酒酿制技艺', '越剧'],
+    scenic: ['西湖', '雁荡山', '乌镇', '西塘古镇', '普陀山', '神仙居', '天台山', '仙都', '江郎山', '横店影视城', '南浔古镇', '西溪国家湿地公园', '千岛湖', '台州府城', '云和梯田'],
+};
+const ASSET_CATEGORY_LABELS = { city: '城市', intangible: '非遗文化', scenic: '场景' };
+const SCENIC_CITY = {
+    '西湖': '杭州', '千岛湖': '杭州', '西溪国家湿地公园': '杭州',
+    '乌镇': '嘉兴', '西塘古镇': '嘉兴', '南浔古镇': '湖州',
+    '云和梯田': '丽水', '仙都': '丽水', '台州府城': '台州', '天台山': '台州', '神仙居': '台州',
+    '雁荡山': '温州', '普陀山': '舟山', '横店影视城': '金华', '江郎山': '衢州',
+};
+let assetCatalog = { ...DEFAULT_ASSET_CATALOG };
+let activeAssetCategory = 'city';
+const selectedAssetItems = { city: '', intangible: '', scenic: '' };
+
 // ============================================================
 // DOM 元素
 // ============================================================
@@ -39,22 +55,62 @@ async function loadOptions() {
         if (json.code !== 0) throw new Error('加载选项失败');
         const data = json.data;
 
-        populateSelect('city', data.cities);
-        populateSelect('scenic_spot', data.scenic_spots, true);
-        populateSelect('theme', data.themes);
+        setupAssetCatalog(data);
         populateSelect('target_audience', data.target_audiences);
         populateSelect('video_style', data.video_styles);
         populateSelect('duration', data.durations);
     } catch (err) {
         console.error('加载选项失败:', err);
         // 使用默认选项作为降级方案
-        populateSelect('city', ['杭州','宁波','温州','嘉兴','湖州','绍兴','金华','衢州','舟山','台州','丽水']);
-        populateSelect('scenic_spot', ['西湖','雁荡山','乌镇','西塘古镇','普陀山','神仙居','天台山','仙都','江郎山','横店影视城','南浔古镇','西溪国家湿地公园','千岛湖','台州府城','云和梯田'], true);
-        populateSelect('theme', ['自然风光','人文历史','非遗文化','美食','综合']);
+        setupAssetCatalog({});
         populateSelect('target_audience', ['年轻人','家庭亲子','老年人','游客','商务']);
         populateSelect('video_style', ['大气磅礴','唯美抒情','活泼快剪','纪实人文','科技感']);
         populateSelect('duration', ['15s','30s','60s','90s','3min']);
     }
+}
+
+function setupAssetCatalog(data) {
+    assetCatalog = {
+        city: Array.isArray(data.cities) && data.cities.length ? data.cities : DEFAULT_ASSET_CATALOG.city,
+        // 后端尚未提供该字段时，使用 assets/img/intangible 的目录快照。
+        intangible: Array.isArray(data.intangible_items) && data.intangible_items.length
+            ? data.intangible_items : DEFAULT_ASSET_CATALOG.intangible,
+        scenic: Array.isArray(data.scenic_spots) && data.scenic_spots.length
+            ? data.scenic_spots : DEFAULT_ASSET_CATALOG.scenic,
+    };
+    selectAssetCategory('city');
+}
+
+function selectAssetCategory(category) {
+    activeAssetCategory = category;
+    $$('.asset-category-button').forEach(button => {
+        const active = button.dataset.assetCategory === category;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-selected', String(active));
+    });
+
+    const select = $('#asset_item');
+    select.innerHTML = '';
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = `请选择${ASSET_CATEGORY_LABELS[category]}下一级目录`;
+    select.appendChild(placeholder);
+    assetCatalog[category].forEach(item => {
+        const option = document.createElement('option');
+        option.value = item;
+        option.textContent = item;
+        select.appendChild(option);
+    });
+    select.disabled = false;
+    select.value = selectedAssetItems[category] || '';
+    updateAssetSelectionHint();
+}
+
+function updateAssetSelectionHint() {
+    const item = selectedAssetItems[activeAssetCategory];
+    $('#assetSelectionHint').textContent = item
+        ? `当前选择：${ASSET_CATEGORY_LABELS[activeAssetCategory]} / ${item}`
+        : `请选择「${ASSET_CATEGORY_LABELS[activeAssetCategory]}」下的具体目录`;
 }
 
 function populateSelect(id, options, hasEmpty = false) {
@@ -92,6 +148,14 @@ function populateSelect(id, options, hasEmpty = false) {
 // 事件绑定
 // ============================================================
 function bindEvents() {
+    $$('.asset-category-button').forEach(button => {
+        button.addEventListener('click', () => selectAssetCategory(button.dataset.assetCategory));
+    });
+    $('#asset_item').addEventListener('change', (event) => {
+        selectedAssetItems[activeAssetCategory] = event.target.value;
+        updateAssetSelectionHint();
+    });
+
     // 表单提交 → 生成视频文案分镜
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -202,9 +266,22 @@ async function handleGeneratePoster() {
 // 表单处理
 // ============================================================
 function getFormParams() {
-    const city = $('#city').value.trim();
-    const scenic_spot = $('#scenic_spot').value.trim();
-    const theme = $('#theme').value;
+    const selectedItem = selectedAssetItems[activeAssetCategory];
+    if (!selectedItem) {
+        statusBar.textContent = `❌ 请选择「${ASSET_CATEGORY_LABELS[activeAssetCategory]}」下的具体目录`;
+        statusBar.className = 'status-bar error';
+        return null;
+    }
+
+    const city = activeAssetCategory === 'city'
+        ? selectedItem
+        : (selectedAssetItems.city || SCENIC_CITY[selectedAssetItems.scenic] || DEFAULT_ASSET_CATALOG.city[0]);
+    const theme = activeAssetCategory === 'intangible'
+        ? selectedItem
+        : (selectedAssetItems.intangible || '综合');
+    const scenic_spot = activeAssetCategory === 'scenic'
+        ? selectedItem
+        : (selectedAssetItems.scenic || '');
     const target_audience = $('#target_audience').value;
     const video_style = $('#video_style').value;
     const duration = $('#duration').value;
@@ -226,9 +303,12 @@ function getFormParams() {
 }
 
 function loadExample() {
-    $('#city').value = '杭州';
-    $('#scenic_spot').value = '西湖';
-    $('#theme').value = '自然风光';
+    selectedAssetItems.city = '杭州';
+    selectedAssetItems.intangible = '';
+    selectedAssetItems.scenic = '西湖';
+    selectAssetCategory('city');
+    $('#asset_item').value = '杭州';
+    updateAssetSelectionHint();
     $('#target_audience').value = '年轻人';
     $('#video_style').value = '唯美抒情';
     $('#duration').value = '30s';
@@ -307,8 +387,28 @@ function renderStoryboard(data) {
             <div class="shot-bgm">
                 <span>🎵 ${escapeHtml(shot.bgm_style)}</span>
             </div>
+            ${renderShotImages(shot)}
         </div>
     `).join('');
+}
+
+function renderShotImages(shot) {
+    const images = shot.candidate_images || [];
+    if (!images.length) return '';
+    return `
+        <div class="shot-images">
+            <div class="shot-images-label">🖼 候选配图</div>
+            <div class="shot-images-grid">
+                ${images.map(image => `
+                    <figure class="shot-image-item">
+                        <img src="${escapeHtml(image.image_url || '')}"
+                             alt="${escapeHtml(image.alt || '')}" loading="lazy">
+                        <figcaption>${(Number(image.score || 0) * 100).toFixed(0)}% · ${escapeHtml(image.query || '')}</figcaption>
+                    </figure>
+                `).join('')}
+            </div>
+        </div>
+    `;
 }
 
 function renderCopywriting(data) {

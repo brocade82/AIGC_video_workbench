@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { Collection, Expand, Film, Fold, List, Lock, MagicStick, Picture, Setting, VideoCamera } from '@element-plus/icons-vue'
+import { Expand, Film, Fold, List, Lock, MagicStick, Picture, Setting, VideoCamera } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
 
 const route = useRoute()
@@ -45,10 +45,6 @@ const activeMenu = computed(() => {
         <el-menu-item index="/videos">
           <el-icon><VideoCamera /></el-icon>
           <template #title>成片管理</template>
-        </el-menu-item>
-        <el-menu-item index="/posters">
-          <el-icon><Collection /></el-icon>
-          <template #title>海报库</template>
         </el-menu-item>
         <el-menu-item index="/system">
           <el-icon><Setting /></el-icon>

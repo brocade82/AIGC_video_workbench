@@ -1,60 +1,89 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { CircleCheck, Download, Lock, MagicStick, Picture, UploadFilled, VideoCamera } from '@element-plus/icons-vue'
-import type { GenerateParams } from '@/types'
-import { audiences, cities, scenicSites, styles, themes } from '@/utils/mock'
+import { CircleCheck, Lock, MagicStick, UploadFilled } from '@element-plus/icons-vue'
+import type { GenerateParams, MediaOptions } from '@/types'
+import { fetchMediaOptions } from '@/api/modules'
+import { audiences, cities, intangibleTopics, scenicSites, styles } from '@/utils/mock'
 import { useTaskStore } from '@/stores/tasks'
 import { useComplianceStore } from '@/stores/compliance'
-import { generatePoster } from '@/api/modules'
 import SceneThumb from '@/components/SceneThumb.vue'
 import { checkText } from '@/utils/safety'
 
 const router = useRouter()
-const route = useRoute()
 const taskStore = useTaskStore()
 const complianceStore = useComplianceStore()
-const mode = ref<'video' | 'poster'>(route.query.type === 'poster' ? 'poster' : 'video')
-const posterVisible = ref(false)
-const posterResult = ref<any>(null)
-const posterLoading = ref(false)
+type AssetCategoryKey = 'city' | 'intangible' | 'scenic'
 
-const posterStyleOptions = ['国风', '水墨', '极简', '复古', '现代']
-
-watch(mode, (value) => {
-  if (value === 'poster' && !posterStyleOptions.includes(form.style)) {
-    form.style = '国风'
-  }
-  if (value === 'video' && !styles.includes(form.style)) {
-    form.style = '唯美抒情'
-  }
-})
+const assetCategories: Array<{ key: AssetCategoryKey; label: string; description: string; options: string[] }> = [
+  { key: 'city', label: '城市', description: '城市形象素材', options: cities },
+  { key: 'intangible', label: '非遗文化', description: '非遗主题素材', options: intangibleTopics },
+  { key: 'scenic', label: '场景', description: '景区场景素材', options: scenicSites.map((site) => site.name) }
+]
 
 const form = reactive<GenerateParams>({
   city: '杭州',
-  scenic: '西湖',
-  theme: '自然风光',
+  scenic: '',
+  theme: '综合',
   audience: '年轻人',
   style: '唯美抒情',
   duration: 30,
+  voiceProvider: 'edge',
+  videoProvider: 'local',
   dialogue: '',
   customAssets: [],
   styleLock: true,
   copyrightEnabled: true
 })
 
-const cityScenicSites = computed(() => scenicSites.filter((site) => site.city === form.city))
+const mediaOptions = ref<MediaOptions | null>(null)
+const mediaOptionsError = ref('')
+
+onMounted(async () => {
+  try {
+    const options = await fetchMediaOptions()
+    mediaOptions.value = options
+    form.voiceProvider = options.defaultVoiceProvider
+    form.videoProvider = options.defaultVideoProvider
+  } catch {
+    mediaOptionsError.value = '服务选项加载失败，请刷新页面后重试'
+  }
+})
+
+const activeAssetCategory = ref<AssetCategoryKey>('city')
+const selectedAssetValues = reactive<Record<AssetCategoryKey, string>>({
+  city: form.city,
+  intangible: '',
+  scenic: ''
+})
+const activeAssetCategoryInfo = computed(() => assetCategories.find((item) => item.key === activeAssetCategory.value) ?? assetCategories[0])
+const activeAssetOptions = computed(() => activeAssetCategoryInfo.value.options)
+const activeAssetValue = computed({
+  get: () => selectedAssetValues[activeAssetCategory.value],
+  set: (value: string) => {
+    selectedAssetValues[activeAssetCategory.value] = value
+    if (activeAssetCategory.value === 'city') form.city = value
+    if (activeAssetCategory.value === 'intangible') form.theme = value
+    if (activeAssetCategory.value === 'scenic') form.scenic = value
+  }
+})
+
 const selectedSite = computed(() => scenicSites.find((s) => s.name === form.scenic) ?? scenicSites[0])
 const previewShotCount = computed(() => Math.max(4, Math.round(form.duration / 7)))
+const selectedVoiceLabel = computed(() => mediaOptions.value?.voiceProviders
+  .find((option) => option.id === form.voiceProvider)?.label ?? '加载中')
+const selectedVideoLabel = computed(() => mediaOptions.value?.videoProviders
+  .find((option) => option.id === form.videoProvider)?.label ?? '加载中')
 
-function handleCityChange() {
-  form.scenic = cityScenicSites.value[0]?.name ?? ''
+function selectAssetCategory(category: AssetCategoryKey) {
+  activeAssetCategory.value = category
 }
 
-function handleScenicChange() {
-  const site = scenicSites.find((s) => s.name === form.scenic)
-  if (site) form.city = site.city
+function assetOptionLabel(category: AssetCategoryKey, value: string) {
+  if (category !== 'scenic') return value
+  const site = scenicSites.find((item) => item.name === value)
+  return site ? `${site.name}（${site.city}）` : value
 }
 
 function handleFileChange(file: { name: string }) {
@@ -66,40 +95,24 @@ function handleFileRemove(file: { name: string }) {
 }
 
 async function submit() {
-  if (!form.scenic) {
-    ElMessage.warning('请选择景区')
+  if (!mediaOptions.value) {
+    ElMessage.error(mediaOptionsError.value || '正在加载服务选项')
     return
   }
-  if (!cityScenicSites.value.some((site) => site.name === form.scenic)) {
-    ElMessage.warning('请选择当前城市对应的景区')
+  if (!mediaOptions.value.voiceProviders.some((option) => option.id === form.voiceProvider && option.available)
+      || !mediaOptions.value.videoProviders.some((option) => option.id === form.videoProvider && option.available)) {
+    ElMessage.warning('请选择已接入的配音和视频服务')
     return
   }
-  const findings = checkText(`${form.scenic}${form.theme}${form.audience}${form.style}${form.dialogue}`)
+  if (!activeAssetValue.value) {
+    ElMessage.warning(`请选择「${activeAssetCategoryInfo.value.label}」下的具体目录`)
+    return
+  }
+  const findings = checkText(`${form.city}${form.scenic}${form.theme}${form.audience}${form.style}${form.dialogue}`)
   if (findings.some((f) => f.severity === 'high')) {
     complianceStore.runSafetyCheck({ script: `${form.scenic} ${form.theme}`, voiceover: form.dialogue, visual: '' }, '生成参数')
     ElMessage.error('生成参数未通过内容安全预检，请修改后重试')
     return
-  }
-  if (mode.value === 'poster') {
-    posterLoading.value = true
-    try {
-      const poster = await generatePoster({
-        city: form.city,
-        scenicSpot: form.scenic,
-        theme: form.theme,
-        style: form.style,
-        customMaterials: form.dialogue
-      })
-      posterResult.value = poster
-      posterVisible.value = true
-      ElMessage.success('宣传海报已生成')
-      return
-    } catch (error: any) {
-      ElMessage.error(error?.message || '海报生成失败')
-      return
-    } finally {
-      posterLoading.value = false
-    }
   }
   try {
     const id = await taskStore.createTask({ ...form })
@@ -118,25 +131,11 @@ async function submit() {
       <section class="band">
         <div class="band-title">
           <div>
-            <h2>{{ mode === 'poster' ? '海报生成参数' : '视频生成参数' }}</h2>
-            <p class="sub">{{ mode === 'poster' ? '一键生成浙江文旅宣传海报' : '填写需求后一键提交，系统将按全链路自动生成短视频' }}</p>
+            <h2>视频生成参数</h2>
+            <p class="sub">填写需求后一键提交，系统将按全链路自动生成短视频</p>
           </div>
         </div>
-        <div class="mode-switch">
-          <el-radio-group v-model="mode" size="large">
-            <el-radio-button value="video">
-              <el-icon style="vertical-align:-3px;margin-right:4px"><VideoCamera /></el-icon>
-              短视频
-            </el-radio-button>
-            <el-radio-button value="poster">
-              <el-icon style="vertical-align:-3px;margin-right:4px"><Picture /></el-icon>
-              宣传海报
-            </el-radio-button>
-          </el-radio-group>
-          <span v-if="mode === 'poster'" class="muted">当前将生成文旅宣传海报 PNG</span>
-          <span v-else class="muted">当前将生成短视频分镜与 MP4 成片</span>
-        </div>
-        <div v-if="mode === 'video'" class="strategy-row">
+        <div class="strategy-row">
           <div class="strategy-item">
             <div>
               <strong>画风锁定</strong>
@@ -154,25 +153,46 @@ async function submit() {
         </div>
         <el-form label-position="top" class="param-form">
           <div class="form-grid">
-            <el-form-item label="城市">
-              <el-select v-model="form.city" placeholder="选择城市" @change="handleCityChange">
-                <el-option v-for="city in cities" :key="city" :label="city" :value="city" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="景区 / 地标">
-              <el-select
-                v-model="form.scenic"
-                filterable
-                :placeholder="cityScenicSites.length ? '选择景区' : '该城市暂无景区数据'"
-                :disabled="cityScenicSites.length === 0"
-                @change="handleScenicChange"
-              >
-                <el-option v-for="site in cityScenicSites" :key="site.name" :label="`${site.name}（${site.city}）`" :value="site.name" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="主题">
-              <el-select v-model="form.theme" placeholder="选择主题">
-                <el-option v-for="theme in themes" :key="theme" :label="theme" :value="theme" />
+            <div class="asset-hierarchy-panel">
+              <div class="asset-hierarchy-heading">
+                <div>
+                  <strong>素材一级分类</strong>
+                  <span>先选分类，再选下一级目录</span>
+                </div>
+                <span class="asset-hierarchy-path">city / intangible / scenic</span>
+              </div>
+              <div class="asset-category-tabs" role="tablist" aria-label="素材一级分类">
+                <button
+                  v-for="category in assetCategories"
+                  :key="category.key"
+                  type="button"
+                  class="asset-category-tab"
+                  :class="{ active: activeAssetCategory === category.key }"
+                  role="tab"
+                  :aria-selected="activeAssetCategory === category.key"
+                  @click="selectAssetCategory(category.key)"
+                >
+                  <strong>{{ category.label }}</strong>
+                  <span>{{ category.description }}</span>
+                </button>
+              </div>
+              <el-form-item :label="`${activeAssetCategoryInfo.label}下一级目录`" class="asset-child-field">
+                <el-select v-model="activeAssetValue" filterable :placeholder="`选择${activeAssetCategoryInfo.label}目录`">
+                  <el-option
+                    v-for="item in activeAssetOptions"
+                    :key="item"
+                    :label="assetOptionLabel(activeAssetCategory, item)"
+                    :value="item"
+                  />
+                </el-select>
+              </el-form-item>
+              <div class="asset-selection-summary">
+                当前选择：<strong>{{ activeAssetValue || `未选择${activeAssetCategoryInfo.label}目录` }}</strong>
+              </div>
+            </div>
+            <el-form-item label="视频风格">
+              <el-select v-model="form.style" placeholder="选择风格">
+                <el-option v-for="style in styles" :key="style" :label="style" :value="style" />
               </el-select>
             </el-form-item>
             <el-form-item label="目标人群">
@@ -180,17 +200,36 @@ async function submit() {
                 <el-option v-for="audience in audiences" :key="audience" :label="audience" :value="audience" />
               </el-select>
             </el-form-item>
-            <el-form-item :label="mode === 'poster' ? '海报风格' : '视频风格'">
-              <el-select v-model="form.style" placeholder="选择风格">
-                <el-option v-for="style in mode === 'poster' ? posterStyleOptions : styles" :key="style" :label="style" :value="style" />
-              </el-select>
-            </el-form-item>
-            <el-form-item v-if="mode === 'video'" label="目标时长">
+            <el-form-item label="目标时长">
               <el-input-number v-model="form.duration" :min="15" :max="180" :step="15" class="duration-input" />
               <span class="muted duration-suffix">秒</span>
             </el-form-item>
+            <el-form-item label="配音服务">
+              <el-select v-model="form.voiceProvider" :disabled="!mediaOptions" placeholder="选择配音服务">
+                <el-option
+                  v-for="option in mediaOptions?.voiceProviders ?? []"
+                  :key="option.id"
+                  :label="option.available ? option.label : `${option.label}（${option.description}）`"
+                  :value="option.id"
+                  :disabled="!option.available"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="视频生成服务">
+              <el-select v-model="form.videoProvider" :disabled="!mediaOptions" placeholder="选择视频生成服务">
+                <el-option
+                  v-for="option in mediaOptions?.videoProviders ?? []"
+                  :key="option.id"
+                  :label="option.available ? option.label : `${option.label}（${option.description}）`"
+                  :value="option.id"
+                  :disabled="!option.available"
+                />
+              </el-select>
+            </el-form-item>
           </div>
-          <el-form-item :label="mode === 'poster' ? '宣传语 / 补充内容' : '对话栏'">
+          <p class="muted media-hint">服务仅在创建任务时选择；重试会沿用原选择。</p>
+          <p v-if="mediaOptionsError" class="media-error">{{ mediaOptionsError }}</p>
+          <el-form-item label="对话栏">
             <el-input
               v-model="form.dialogue"
               type="textarea"
@@ -198,11 +237,11 @@ async function submit() {
               resize="none"
               maxlength="300"
               show-word-limit
-              :placeholder="mode === 'poster' ? '输入宣传语或素材说明，参与海报文案生成' : '输入视频对白或补充需求，提交后将参与文案与分镜生成'"
+              placeholder="输入视频对白或补充需求，提交后将参与文案与分镜生成"
               class="dialogue-input"
             />
           </el-form-item>
-          <el-form-item v-if="mode === 'video'" label="自定义素材（可选）">
+          <el-form-item label="自定义素材（可选）">
             <el-upload
               drag
               multiple
@@ -219,17 +258,17 @@ async function submit() {
               </template>
             </el-upload>
           </el-form-item>
-          <el-button type="primary" size="large" class="submit-btn" :icon="mode === 'poster' ? Picture : MagicStick" :loading="posterLoading" @click="submit">
-            {{ mode === 'poster' ? '生成宣传海报' : '一键生成短视频' }}
+          <el-button type="primary" size="large" class="submit-btn" :icon="MagicStick" :disabled="!mediaOptions" @click="submit">
+            一键生成短视频
           </el-button>
         </el-form>
       </section>
 
-      <section v-if="mode === 'video'" class="band preview-band">
+      <section class="band preview-band">
         <div class="band-title">
           <div>
             <h2>方案预览</h2>
-            <p class="sub">{{ selectedSite.name }} · {{ selectedSite.label }}</p>
+            <p class="sub">{{ activeAssetCategoryInfo.label }} · {{ activeAssetValue || '请选择下一级目录' }}</p>
           </div>
         </div>
         <SceneThumb :scene-key="selectedSite.sceneKey" :label="`${form.scenic} · ${form.style}`" class="preview-scene" />
@@ -251,6 +290,7 @@ async function submit() {
           <span class="dialogue-label">对话栏</span>
           <p>{{ form.dialogue.trim() || '未填写自定义对话，将使用系统生成文案' }}</p>
         </div>
+        <p class="muted provider-preview">配音：{{ selectedVoiceLabel }} · 视频：{{ selectedVideoLabel }}</p>
         <div class="compliance-strip" :class="{ locked: form.styleLock && form.copyrightEnabled }">
           <el-icon><Lock v-if="form.styleLock && form.copyrightEnabled" /><CircleCheck v-else /></el-icon>
           <span>
@@ -264,43 +304,11 @@ async function submit() {
         <ol class="pipeline">
           <li>RAG 检索浙江文旅真实素材</li>
           <li>LLM 生成文案与结构化分镜</li>
-          <li>文生图生成统一画风画面</li>
-          <li>AI 配音配乐，FFmpeg 合成 MP4</li>
+          <li>准备本地或 RAG 图片素材</li>
+          <li>按所选服务生成配音与视频，FFmpeg 合成 MP4</li>
         </ol>
       </section>
-      <section v-else class="band preview-band poster-preview-band">
-        <div class="band-title">
-          <div>
-            <h2>海报预览</h2>
-            <p class="sub">{{ selectedSite.name }} · {{ form.style }} 风格</p>
-          </div>
-        </div>
-        <div class="poster-placeholder">
-          <div class="poster-placeholder-mark">浙</div>
-          <strong>{{ form.scenic }} · 江南入画</strong>
-          <span>山水之间 · 看见人间</span>
-          <em>AI 生成后自动写入隐形溯源水印</em>
-        </div>
-        <div class="poster-note">可选竖版宣传海报：1080 x 1440 PNG</div>
-      </section>
     </div>
-
-    <el-dialog v-model="posterVisible" title="宣传海报已生成" width="min(720px, 94vw)" destroy-on-close>
-      <div v-if="posterResult" class="poster-dialog">
-        <img :src="posterResult.url" alt="宣传海报" />
-        <div class="poster-dialog-copy">
-          <div class="poster-dialog-title">{{ posterResult.headline }}</div>
-          <div class="poster-dialog-sub">{{ posterResult.subtitle }}</div>
-          <p v-if="posterResult.promotion" class="poster-promotion">宣传语：{{ posterResult.promotion }}</p>
-          <p>{{ posterResult.body }}</p>
-          <div class="muted">来源：{{ posterResult.source === 'RAG+LLM' ? 'RAG + LLM' : '本地文旅素材引擎' }} · LSB 隐形水印已写入</div>
-          <div class="poster-dialog-actions">
-            <el-button type="primary" tag="a" :href="posterResult.url" download :icon="Download">下载 PNG 海报</el-button>
-            <el-button :icon="Picture" @click="router.push('/posters')">打开海报库</el-button>
-          </div>
-        </div>
-      </div>
-    </el-dialog>
   </div>
 </template>
 
@@ -309,10 +317,121 @@ async function submit() {
   margin-top: 4px;
 }
 
+.media-hint {
+  margin: 0 0 16px;
+}
+
+.media-error {
+  color: var(--danger);
+  margin: 0 0 16px;
+}
+
+.provider-preview {
+  margin: 0 0 12px;
+}
+
 .form-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0 16px;
+}
+
+.asset-hierarchy-panel {
+  grid-column: 1 / -1;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfb;
+  padding: 12px;
+  margin-bottom: 4px;
+}
+
+.asset-hierarchy-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.asset-hierarchy-heading strong {
+  display: block;
+  font-size: 14px;
+}
+
+.asset-hierarchy-heading span {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 3px;
+}
+
+.asset-hierarchy-path {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px !important;
+  margin-top: 0 !important;
+}
+
+.asset-category-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.asset-category-tab {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: #fff;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .2s, background .2s, color .2s;
+}
+
+.asset-category-tab:hover,
+.asset-category-tab.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.asset-category-tab strong,
+.asset-category-tab span {
+  display: block;
+}
+
+.asset-category-tab strong {
+  font-size: 13px;
+}
+
+.asset-category-tab span {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.asset-category-tab.active span {
+  color: var(--primary);
+  opacity: .8;
+}
+
+.asset-child-field {
+  margin-bottom: 6px;
+}
+
+.asset-selection-summary {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.asset-selection-summary strong {
+  color: var(--text);
 }
 
 .duration-input {
@@ -461,138 +580,9 @@ async function submit() {
   line-height: 2;
 }
 
-.mode-switch {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-bottom: 16px;
-}
-
-.poster-preview-band {
-  min-height: 520px;
-}
-
-.poster-placeholder {
-  position: relative;
-  aspect-ratio: 3 / 4;
-  max-height: 540px;
-  border-radius: 8px;
-  background:
-    radial-gradient(circle at 70% 18%, rgba(255, 213, 122, .35), transparent 26%),
-    linear-gradient(160deg, #1d575a 0%, #3f7c72 52%, #c7a26f 100%);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  text-align: center;
-}
-
-.poster-placeholder::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(180deg, transparent 55%, rgba(8, 22, 24, .62));
-}
-
-.poster-placeholder > * {
-  position: relative;
-  z-index: 1;
-}
-
-.poster-placeholder-mark {
-  width: 52px;
-  height: 52px;
-  border-radius: 12px;
-  display: grid;
-  place-items: center;
-  background: rgba(255, 255, 255, .92);
-  color: var(--primary);
-  font-weight: 800;
-  font-size: 24px;
-  margin-bottom: 16px;
-}
-
-.poster-placeholder strong {
-  font-size: 30px;
-  letter-spacing: 0;
-}
-
-.poster-placeholder span {
-  margin-top: 8px;
-  color: rgba(255, 255, 255, .86);
-}
-
-.poster-placeholder em {
-  margin-top: 46px;
-  font-size: 12px;
-  font-style: normal;
-  opacity: .8;
-}
-
-.poster-note {
-  margin-top: 12px;
-  color: var(--muted);
-  font-size: 12px;
-  text-align: center;
-}
-
-.poster-dialog {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(220px, 40%);
-  gap: 18px;
-  align-items: center;
-}
-
-.poster-dialog img {
-  width: 100%;
-  max-height: 76vh;
-  object-fit: contain;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-}
-
-.poster-dialog-copy {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-.poster-dialog-title {
-  font-size: 26px;
-  font-weight: 800;
-}
-
-.poster-dialog-sub {
-  color: var(--primary);
-  font-weight: 600;
-}
-
-.poster-dialog p {
-  margin: 0;
-  color: var(--muted);
-  line-height: 1.7;
-}
-
-.poster-promotion {
-  color: var(--accent) !important;
-  font-weight: 600;
-  background: #fef3dc;
-  border-radius: 6px;
-  padding: 6px 8px;
-}
-
-.poster-dialog-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-@media (max-width: 720px) {
-  .poster-dialog {
-    grid-template-columns: 1fr;
+@media (min-width: 721px) and (max-width: 980px) {
+  .form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -601,6 +591,13 @@ async function submit() {
     grid-template-columns: 1fr;
   }
   .strategy-row {
+    grid-template-columns: 1fr;
+  }
+  .asset-hierarchy-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .asset-category-tabs {
     grid-template-columns: 1fr;
   }
 }

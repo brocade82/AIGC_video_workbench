@@ -5,7 +5,23 @@ export type LicenseStatus = 'authorized' | 'pending' | 'blocked'
 export type Severity = 'low' | 'medium' | 'high'
 export type WatermarkAlgorithm = 'LSB-PIXEL' | 'DCT-SIM' | 'METADATA'
 
+export interface MediaProviderOption {
+  id: string
+  label: string
+  available: boolean
+  description: string
+}
+
+export interface MediaOptions {
+  voiceProviders: MediaProviderOption[]
+  videoProviders: MediaProviderOption[]
+  defaultVoiceProvider: string
+  defaultVideoProvider: string
+}
+
 export interface GenerateParams {
+  voiceProvider?: string
+  videoProvider?: string
   city: string
   scenic: string
   theme: string
@@ -32,9 +48,11 @@ export interface StoryboardShot {
   sceneType?: string
   transition?: string
   imageUrl?: string
+  videoUrl?: string
   voiceUrl?: string
   musicUrl?: string
   imagePath?: string
+  videoPath?: string
   voicePath?: string
   musicPath?: string
   styleLock?: boolean

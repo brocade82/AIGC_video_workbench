@@ -1,0 +1,166 @@
+package com.example.travelvideo.provider;
+
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * 免费 Edge TTS 配音提供者：调用微软神经语音模型生成中文旁白，无需 API Key。
+ */
+@Service
+@Slf4j
+public class EdgeTtsAudioProvider {
+
+    @Value("${free-tts.python-path:../stage2_text_engine/.venv/Scripts/python.exe}")
+    private String pythonPath;
+
+    @Value("${free-tts.script-path:scripts/edge_tts_generate.py}")
+    private String scriptPath;
+
+    public String generateVoice(String text, String emotion, String outputPath) throws Exception {
+        return generateVoice(text, emotion, outputPath, null);
+    }
+
+    /**
+     * 按分镜目标时长预估 Edge TTS 语速，并结合情绪微调音调。
+     * 最终时长仍由 VideoService 用 atempo 做受控校准，避免台词被截断。
+     */
+    public String generateVoice(
+            String text,
+            String emotion,
+            String outputPath,
+            Double targetDurationSeconds
+    ) throws Exception {
+        File output = new File(outputPath);
+        if (output.getParentFile() != null) {
+            Files.createDirectories(output.getParentFile().toPath());
+        }
+        Path textFile = Files.createTempFile("edge_voice_", ".txt");
+        Files.writeString(textFile, text == null ? "" : text, StandardCharsets.UTF_8);
+        SpeechStyle speechStyle = speechStyleFor(text, emotion, targetDurationSeconds);
+
+        String lastError = "unknown";
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            Files.deleteIfExists(output.toPath());
+            List<String> command = new ArrayList<>();
+            command.add(pythonPath);
+            command.add("-u");
+            command.add(Paths.get(scriptPath).toAbsolutePath().toString());
+            command.add("--text-file");
+            command.add(textFile.toAbsolutePath().toString());
+            command.add("--output");
+            command.add(output.getAbsolutePath());
+            command.add("--voice");
+            command.add(voiceFor(emotion));
+            command.addAll(tuningArguments(speechStyle));
+
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.redirectErrorStream(true);
+            Process process = builder.start();
+            String processOutput = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            boolean finished = process.waitFor(90, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                lastError = "Edge TTS 超时";
+            } else if (process.exitValue() != 0) {
+                lastError = "Edge TTS 失败: " + processOutput;
+            } else if (!output.exists() || output.length() == 0) {
+                lastError = "Edge TTS 输出为空: " + processOutput;
+            } else {
+                log.info("Edge TTS 生成成功: {} ({} bytes)", outputPath, output.length());
+                return outputPath;
+            }
+            if (attempt < 3) {
+                Thread.sleep(attempt * 1000L);
+            }
+        }
+        throw new RuntimeException(lastError);
+    }
+
+    List<String> tuningArguments(SpeechStyle speechStyle) {
+        // 使用 --option=value，避免 argparse 将 -12% / -2Hz 误判成新的选项。
+        return List.of(
+                "--rate=" + speechStyle.rate(),
+                "--pitch=" + speechStyle.pitch());
+    }
+
+    SpeechStyle speechStyleFor(String text, String emotion, Double targetDurationSeconds) {
+        String value = emotion == null ? "" : emotion.toLowerCase();
+        double emotionRate = 0;
+        int pitchHz = 0;
+        if (value.contains("激昂") || value.contains("欢快") || value.contains("热烈")
+                || value.contains("兴奋") || value.contains("happy") || value.contains("exciting")) {
+            emotionRate = 6;
+            pitchHz = 2;
+        } else if (value.contains("庄重") || value.contains("严肃") || value.contains("沉稳")
+                || value.contains("serious")) {
+            emotionRate = -5;
+            pitchHz = -2;
+        } else if (value.contains("温暖") || value.contains("温柔") || value.contains("warm")) {
+            emotionRate = -2;
+        }
+
+        double timingRate = 0;
+        if (targetDurationSeconds != null && targetDurationSeconds > 0) {
+            double estimatedSeconds = Math.max(0.8, speechUnits(text) / 4.6);
+            timingRate = (estimatedSeconds / targetDurationSeconds - 1.0) * 100.0;
+        }
+        int ratePercent = (int) Math.round(clamp(timingRate + emotionRate, -12, 22));
+        int boundedPitch = (int) Math.round(clamp(pitchHz, -4, 4));
+        return new SpeechStyle(formatSigned(ratePercent) + "%", formatSigned(boundedPitch) + "Hz");
+    }
+
+    private double speechUnits(String text) {
+        if (text == null || text.isBlank()) {
+            return 1;
+        }
+        double units = 0;
+        for (int codePoint : text.codePoints().toArray()) {
+            if (Character.isWhitespace(codePoint)) {
+                continue;
+            }
+            if ((codePoint >= 'a' && codePoint <= 'z') || (codePoint >= 'A' && codePoint <= 'Z')) {
+                units += 0.55;
+            } else if ("，。！？；：,.!?;:".indexOf(codePoint) >= 0) {
+                units += 0.25;
+            } else {
+                units += 1.0;
+            }
+        }
+        return Math.max(1, units);
+    }
+
+    private double clamp(double value, double min, double max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private String formatSigned(int value) {
+        return value >= 0 ? "+" + value : Integer.toString(value);
+    }
+
+    private String voiceFor(String emotion) {
+        if (emotion == null) {
+            return "zh-CN-XiaoxiaoNeural";
+        }
+        String value = emotion.toLowerCase();
+        if (value.contains("激昂") || value.contains("庄重") || value.contains("严肃")) {
+            return "zh-CN-YunxiNeural";
+        }
+        if (value.contains("欢快") || value.contains("温暖")) {
+            return "zh-CN-XiaoyiNeural";
+        }
+        return "zh-CN-XiaoxiaoNeural";
+    }
+
+    record SpeechStyle(String rate, String pitch) {
+    }
+}

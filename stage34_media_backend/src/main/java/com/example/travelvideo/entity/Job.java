@@ -1,0 +1,127 @@
+package com.example.travelvideo.entity;
+
+import jakarta.persistence.*;
+
+@Entity
+@Table(name = "jobs")
+public class Job {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    /**
+     * 项目ID
+     */
+    private Long projectId;
+
+    /**
+     * 任务类型
+     */
+    private String jobType;
+
+    /**
+     * 任务状态
+     * PENDING / RUNNING / COMPLETED / FAILED
+     */
+    private String status;
+
+    /**
+     * 任务进度 0-100
+     */
+    private Integer progress;
+
+    /**
+     * 当前任务提示信息
+     */
+    @Column(columnDefinition = "TEXT")
+    private String message;
+
+    /**
+     * 错误信息
+     */
+    @Column(columnDefinition = "TEXT")
+    private String errorMessage;
+
+    /**
+     * 最终生成文件路径
+     */
+    @Column(columnDefinition = "TEXT")
+    private String resultPath;
+
+
+    // =========================
+    // Getter / Setter
+    // =========================
+
+    public Long getId() {
+        return id;
+    }
+
+    public void setId(Long id) {
+        this.id = id;
+    }
+
+
+    public Long getProjectId() {
+        return projectId;
+    }
+
+    public void setProjectId(Long projectId) {
+        this.projectId = projectId;
+    }
+
+
+    public String getJobType() {
+        return jobType;
+    }
+
+    public void setJobType(String jobType) {
+        this.jobType = jobType;
+    }
+
+
+    public String getStatus() {
+        return status;
+    }
+
+    public void setStatus(String status) {
+        this.status = status;
+    }
+
+
+    public Integer getProgress() {
+        return progress;
+    }
+
+    public void setProgress(Integer progress) {
+        this.progress = progress;
+    }
+
+
+    public String getMessage() {
+        return message;
+    }
+
+    public void setMessage(String message) {
+        this.message = message;
+    }
+
+
+    public String getErrorMessage() {
+        return errorMessage;
+    }
+
+    public void setErrorMessage(String errorMessage) {
+        this.errorMessage = errorMessage;
+    }
+
+
+    public String getResultPath() {
+        return resultPath;
+    }
+
+    public void setResultPath(String resultPath) {
+        this.resultPath = resultPath;
+    }
+}

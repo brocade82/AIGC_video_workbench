@@ -1,7 +1,7 @@
 """
 分镜脚本结构化输出模板与校验
 """
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -9,11 +9,24 @@ class StoryboardShot(BaseModel):
     """单个分镜镜头"""
     shot_id: int = Field(description="镜头序号，从1开始")
     duration: str = Field(description="镜头时长，如'3s'")
+    duration_seconds: float = Field(description="镜头时长秒数")
     scene_type: str = Field(description="景别：远景/全景/中景/近景/特写")
     visual_description: str = Field(description="画面描述，包含构图、色彩、动作")
+    copywriting: str = Field(description="只属于当前镜头的文案")
     narration: str = Field(description="旁白/台词/字幕")
+    subtitle: str = Field(default="", description="兼容字幕字段")
+    subtitle_zh: str = Field(min_length=1, description="非空中文字幕")
+    subtitle_en: str = Field(min_length=1, description="非空英文字幕")
+    emotion: str = Field(default="自然", description="配音情绪")
     bgm_style: str = Field(description="配乐风格描述")
-    transition: str = Field(default="切", description="转场方式")
+    transition: str = Field(default="cut", description="标准转场枚举")
+    transition_duration_ms: int = Field(default=40, description="转场建议时长，单位毫秒")
+    transition_note: str = Field(default="", description="转场创意说明")
+    camera_movement: str = Field(default="固定", description="镜头运动")
+    search_query: str = Field(default="", description="本镜头配图检索词")
+    rag_source_ids: List[str] = Field(default_factory=list, description="本镜头引用的RAG来源")
+    continuity: Dict[str, Any] = Field(default_factory=dict, description="镜头连贯性元数据")
+    candidate_images: List[dict] = Field(default_factory=list, description="分镜匹配的候选图片")
 
 
 class GenerateRequest(BaseModel):
@@ -29,20 +42,27 @@ class GenerateRequest(BaseModel):
 
 class RagSource(BaseModel):
     """RAG检索来源"""
+    source_id: str = ""
     material_name: str
     scene_type: str
     snippet: str
+    source_uri: str = ""
+    score: float = 0.0
+    search_query: str = ""
 
 
 class GenerateResponse(BaseModel):
     """文案分镜生成响应"""
+    schema_version: str = "2.0"
     title: str = Field(description="视频标题")
     total_duration: str = Field(description="总时长")
+    total_duration_seconds: float = Field(description="总时长秒数")
     target_audience: str
     style: str
     city: str
     scenic_spot: str = ""
     copywriting: str = Field(description="完整宣传文案")
+    bgm_style: str = ""
     storyboard: List[StoryboardShot] = Field(description="分镜脚本列表")
     rag_sources: List[RagSource] = Field(default_factory=list, description="RAG参考素材")
 

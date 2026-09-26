@@ -96,6 +96,7 @@ class RagService:
                 "scene_type": meta.get("scene_type", "未知"),
                 "content": doc,
                 "image_paths": meta.get("image_paths", []),
+                "score": float(scores[idx]),
             })
 
         return results

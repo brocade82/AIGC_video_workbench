@@ -40,12 +40,6 @@ const router = createRouter({
           meta: { title: '成片管理' }
         },
         {
-          path: 'posters',
-          name: 'posters',
-          component: () => import('@/views/PosterView.vue'),
-          meta: { title: '海报库' }
-        },
-        {
           path: 'system',
           name: 'system',
           component: () => import('@/views/SystemView.vue'),

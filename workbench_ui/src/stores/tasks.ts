@@ -56,6 +56,8 @@ function paramsFrom(project: any): GenerateParams {
     audience: project.targetAudience || '游客',
     style: project.videoStyle || '唯美抒情',
     duration: durationSeconds(project.duration),
+    voiceProvider: project.voiceProvider || 'edge',
+    videoProvider: project.videoProvider || 'local',
     dialogue: project.customMaterials || '',
     customAssets: [],
     styleLock: true,
@@ -68,7 +70,7 @@ function shotFromRemote(remote: any, task: GenerateTask): StoryboardShot {
   return {
     id: String(remote.id),
     seq: remote.sceneNo,
-    script: remote.narration || '',
+    script: remote.copywriting || remote.narration || '',
     visual: remote.visualPrompt || '',
     voiceover: remote.narration || '',
     music: remote.musicPath ? '项目音轨' : '国风弦乐',
@@ -76,9 +78,11 @@ function shotFromRemote(remote: any, task: GenerateTask): StoryboardShot {
     duration: remote.duration || 5,
     sceneKey: sceneKeyFor(scene),
     imageUrl: remote.imageUrl || remote.libraryUrl || '',
+    videoUrl: remote.videoUrl || '',
     voiceUrl: remote.voiceUrl || '',
     musicUrl: remote.musicUrl || '',
     imagePath: remote.imagePath || '',
+    videoPath: remote.videoPath || '',
     voicePath: remote.voicePath || '',
     musicPath: remote.musicPath || '',
     styleLock: true,
@@ -146,6 +150,10 @@ export const useTaskStore = defineStore('tasks', () => {
   const backendReady = ref(true)
   const loading = ref(false)
 
+  function setBackendReady(value: boolean) {
+    backendReady.value = value
+  }
+
   const runningCount = computed(() => tasks.value.filter((t) => t.status === 'running' || t.status === 'pending').length)
   const completedCount = computed(() => tasks.value.filter((t) => t.status === 'completed').length)
   const failedCount = computed(() => tasks.value.filter((t) => t.status === 'failed').length)
@@ -189,6 +197,8 @@ export const useTaskStore = defineStore('tasks', () => {
       targetAudience: params.audience,
       videoStyle: params.style,
       duration: durationLabel(params.duration),
+      voiceProvider: params.voiceProvider,
+      videoProvider: params.videoProvider,
       customMaterials: params.dialogue || '',
       generateScript: true
     }
@@ -261,14 +271,20 @@ export const useTaskStore = defineStore('tasks', () => {
     task.error = undefined
     if (task.projectId) {
       try {
-        const detail = await regenerateStoryboard(task.projectId)
-        const next = taskFromDetail(detail)
-        const index = tasks.value.findIndex((item) => item.id === id)
-        if (index >= 0) tasks.value[index] = next
+        const detail = await fetchProjectDetail(task.projectId)
+        if (!detail.storyboards?.length) {
+          const regenerated = await regenerateStoryboard(task.projectId)
+          const next = taskFromDetail(regenerated)
+          const index = tasks.value.findIndex((item) => item.id === id)
+          if (index >= 0) tasks.value[index] = next
+        }
         await renderVideoForTask(id)
       } catch {
-        task.status = 'failed'
-        task.stageLabel = '重试失败'
+        const current = findTask(id)
+        if (current) {
+          current.status = 'failed'
+          current.stageLabel = '重试失败'
+        }
       }
     }
   }
@@ -296,11 +312,13 @@ export const useTaskStore = defineStore('tasks', () => {
       sceneType: shot.sceneType || '中景',
       transition: shot.transition || '切',
       visualPrompt: shot.visual,
+      copywriting: shot.script,
       narration: shot.voiceover,
       subtitle: shot.voiceover,
       emotion: shot.emotion || '温暖',
       duration: shot.duration || 5,
       imagePath: shot.imagePath || '',
+      videoPath: shot.videoPath || '',
       voicePath: shot.voicePath || '',
       musicPath: shot.musicPath || ''
     }))
@@ -311,6 +329,7 @@ export const useTaskStore = defineStore('tasks', () => {
         return {
           ...base,
           imageUrl: item.imageUrl || item.libraryUrl || shots[index]?.imageUrl || '',
+          videoUrl: item.videoUrl || shots[index]?.videoUrl || '',
           voiceUrl: item.voiceUrl || shots[index]?.voiceUrl || '',
           musicUrl: item.musicUrl || shots[index]?.musicUrl || ''
         }
@@ -338,6 +357,7 @@ export const useTaskStore = defineStore('tasks', () => {
       await updateStoryboard(id, {
         sceneNo: shot.seq,
         visualPrompt: shot.visual,
+        copywriting: shot.script,
         narration: shot.voiceover,
         subtitle: shot.voiceover,
         emotion: shot.emotion,
@@ -354,6 +374,7 @@ export const useTaskStore = defineStore('tasks', () => {
   return {
     tasks,
     backendReady,
+    setBackendReady,
     loading,
     runningCount,
     completedCount,

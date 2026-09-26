@@ -10,13 +10,13 @@
     ▼
 ┌──────────────┐    ┌──────────────────┐    ┌─────────────────┐
 │  RAG 向量检索  │───▶│  统筹智能体(策划)  │───▶│  文案智能体(撰稿)  │
-│ (38类文旅素材) │    └──────────────────┘    └─────────────────┘
+│ (114段文旅索引)│    └──────────────────┘    └─────────────────┘
 └──────────────┘                                      │
                                                       ▼
-┌─────────────────┐    ┌──────────────────┐
-│  前端展示页面     │◀───│  分镜智能体(拆分)  │
-│ (分镜脚本/文案)  │    └──────────────────┘
-└─────────────────┘
+┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
+│  前端展示页面     │◀───│  分镜智能体(拆分)  │───▶│ Pexels 图片向量匹配│
+│ (分镜/文案/候选图)│    └──────────────────┘    │ (530张本地图片)   │
+└─────────────────┘                              └─────────────────┘
 ```
 
 ## 快速开始
@@ -36,20 +36,17 @@ python build_vector_db.py
 cd ..
 ```
 
-### 3. 配置 LLM API Key
+### 3. 配置 DeepSeek
 
-```bash
-# Windows CMD
-set LLM_API_KEY=your-api-key
+在项目根目录复制 `.env.example` 为 `.env`，在本机填写 `LLM_API_KEY`。该密钥仅供阶段二文案、分镜和海报文案使用；阶段三四图生视频改用独立的 `MINIMAX_API_KEY`。根目录 `.env` 已被 Git 忽略，阶段二目录下的 `.env` 也仍可用于单独配置。
 
-# Windows PowerShell
-$env:LLM_API_KEY="your-api-key"
-
-# Linux / Mac
-export LLM_API_KEY=your-api-key
+```dotenv
+LLM_API_KEY=你的DeepSeek API Key
+LLM_API_BASE=https://api.deepseek.com/v1
+LLM_MODEL=deepseek-chat
 ```
 
-默认使用 DeepSeek API（`https://api.deepseek.com/v1`），也可在 `backend/config.py` 中修改为其他 OpenAI 兼容接口。
+也可直接设置系统环境变量 `LLM_API_KEY`。DeepSeek 负责阶段二文案、分镜和海报文案，阶段三四的视频生成使用独立的视频模型配置。
 
 ### 4. 启动服务
 
@@ -72,7 +69,7 @@ python run.py --no-reload        # 生产模式（禁用热重载）
 ## 项目结构
 
 ```
-ai文旅自动生成项目/
+stage2_text_engine/
 ├── run.py                     # 🔧 一键启动脚本
 ├── requirements.md            # 📋 需求功能清单
 ├── api_docs.md                # 📘 接口文档
@@ -80,6 +77,8 @@ ai文旅自动生成项目/
 ├── backend/                   # 🖥️ 后端服务
 │   ├── main.py                #   FastAPI 入口
 │   ├── agent.py               #   LLM 多智能体模块
+│   ├── pexels_search.py       #   分镜到本地图片的向量检索
+│   ├── pexels_fetcher.py      #   可选的 Pexels 图片增量抓取
 │   ├── rag_service.py         #   RAG 检索服务
 │   ├── storyboard_schema.py   #   结构化数据模型
 │   ├── config.py              #   全局配置
@@ -95,8 +94,9 @@ ai文旅自动生成项目/
     │   ├── city/              #   11 个浙江城市
     │   ├── scenic/            #   15 个核心景区
     │   └── intangible/        #   12 项非遗文化
-    ├── assets/img/            #   图片素材（166张）
-    └── chroma_db/             #   向量索引（已构建）
+    ├── assets/img/            #   图片素材（166张浙江素材 + 530张Pexels）
+    ├── assets/pexels_index/   #   530张图片的本地向量索引
+    └── chroma_db/             #   114段文本向量索引（已构建）
 ```
 
 ## API 接口
@@ -123,6 +123,6 @@ ai文旅自动生成项目/
 |------|------|
 | 向量检索 | ChromaDB / BGE-small-zh-v1.5 / NumPy |
 | 后端框架 | FastAPI + Uvicorn |
-| LLM 调用 | OpenAI 兼容接口（适配 DeepSeek/智谱/千问等） |
+| LLM 调用 | DeepSeek OpenAI 兼容接口（deepseek-chat） |
 | 前端 | 原生 HTML/CSS/JS（江南水墨风格） |
 | 数据格式 | Pydantic v2 校验 |

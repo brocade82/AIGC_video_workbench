@@ -1,0 +1,237 @@
+package com.example.travelvideo.service;
+
+import com.example.travelvideo.entity.ComplianceRecord;
+import com.example.travelvideo.entity.Job;
+import com.example.travelvideo.entity.Project;
+import com.example.travelvideo.entity.Storyboard;
+import com.example.travelvideo.provider.EdgeTtsAudioProvider;
+import com.example.travelvideo.repository.ComplianceRecordRepository;
+import com.example.travelvideo.repository.JobRepository;
+import com.example.travelvideo.repository.ProjectRepository;
+import com.example.travelvideo.repository.StoryboardRepository;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import javax.imageio.ImageIO;
+import java.awt.*;
+import java.awt.image.BufferedImage;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 工作台演示素材生成：本地画面、配音、配乐，并自动写入隐形溯源水印。
+ */
+@Service
+@Slf4j
+public class WorkbenchMediaGenerationService {
+
+    private final ProjectRepository projectRepository;
+    private final StoryboardRepository storyboardRepository;
+    private final JobRepository jobRepository;
+    private final ComplianceRecordRepository complianceRecordRepository;
+    private final DemoMediaProvider demoMediaProvider;
+    private final CopyrightWatermarkService watermarkService;
+    private final RagAssetLibraryService ragAssetLibraryService;
+    private final VideoService videoService;
+    private final EdgeTtsAudioProvider edgeTtsAudioProvider;
+
+    public WorkbenchMediaGenerationService(
+            ProjectRepository projectRepository,
+            StoryboardRepository storyboardRepository,
+            JobRepository jobRepository,
+            ComplianceRecordRepository complianceRecordRepository,
+            DemoMediaProvider demoMediaProvider,
+            CopyrightWatermarkService watermarkService,
+            RagAssetLibraryService ragAssetLibraryService,
+            VideoService videoService,
+            EdgeTtsAudioProvider edgeTtsAudioProvider) {
+        this.projectRepository = projectRepository;
+        this.storyboardRepository = storyboardRepository;
+        this.jobRepository = jobRepository;
+        this.complianceRecordRepository = complianceRecordRepository;
+        this.demoMediaProvider = demoMediaProvider;
+        this.watermarkService = watermarkService;
+        this.ragAssetLibraryService = ragAssetLibraryService;
+        this.videoService = videoService;
+        this.edgeTtsAudioProvider = edgeTtsAudioProvider;
+    }
+
+    @Async
+    @Transactional
+    public void generateForProject(Long projectId, Long jobId) {
+        Job job = jobRepository.findById(jobId).orElseThrow();
+        try {
+            job.setStatus("RUNNING");
+            job.setProgress(3);
+            job.setMessage("开始生成素材：RAG 实拍图 + Edge 神经配音（不含本地演示音乐）");
+            jobRepository.save(job);
+
+            Project project = projectRepository.findById(projectId).orElseThrow();
+            List<Storyboard> scenes = storyboardRepository.findByProjectIdOrderBySceneNo(projectId);
+            if (scenes.isEmpty()) {
+                throw new IllegalArgumentException("项目还没有分镜");
+            }
+
+            Path base = Paths.get("data", "projects", "p" + projectId).toAbsolutePath().normalize();
+            Files.createDirectories(base);
+            int done = 0;
+            for (Storyboard scene : scenes) {
+                String prompt = buildImagePrompt(project, scene);
+                Path existingImage = usableMediaPath(scene.getImagePath());
+                Path imagePath;
+                if (existingImage != null) {
+                    imagePath = base.resolve("scene_" + scene.getSceneNo() + ".png");
+                    if (!existingImage.equals(imagePath)) {
+                        Files.copy(existingImage, imagePath, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    log.info("保留分镜 {} 已替换画面: {}", scene.getSceneNo(), imagePath);
+                } else {
+                    imagePath = base.resolve("scene_" + scene.getSceneNo() + ".png");
+                    if (!writeLibraryImage(project, scene, imagePath)) {
+                        demoMediaProvider.generateImage(prompt, imagePath.toString());
+                    }
+                }
+                applyWatermark(imagePath.toFile(), project, scene.getSceneNo());
+
+                String narration = scene.getNarration() == null ? "" : scene.getNarration();
+                String emotion = scene.getEmotion() == null ? "温暖" : scene.getEmotion();
+                Path existingVoice = usableMediaPath(scene.getVoicePath());
+                Path voicePath;
+                if (existingVoice != null) {
+                    voicePath = existingVoice;
+                    log.info("保留分镜 {} 已替换配音: {}", scene.getSceneNo(), voicePath);
+                } else {
+                    voicePath = base.resolve("scene_" + scene.getSceneNo() + "_voice.wav");
+                    edgeTtsAudioProvider.generateVoice(
+                            narration, emotion, voicePath.toString(),
+                            scene.getDuration() == null ? null : scene.getDuration().doubleValue());
+                }
+
+                scene.setImagePath(imagePath.toString());
+                scene.setVideoPath(null);
+                scene.setVoicePath(voicePath.toString());
+                scene.setMusicPath(null);
+                storyboardRepository.save(scene);
+
+                done++;
+                job.setProgress(5 + (int) (85.0 * done / scenes.size()));
+                job.setMessage("素材生成中 " + done + "/" + scenes.size() + "，水印已写入");
+                jobRepository.save(job);
+            }
+
+            project.setStatus("MEDIA_READY");
+            project.setUpdatedAt(LocalDateTime.now());
+            projectRepository.save(project);
+
+            job.setProgress(92);
+            job.setStatus("RUNNING");
+            job.setMessage("免费素材完成，FFmpeg 合成中");
+            jobRepository.save(job);
+            videoService.render(projectId, jobId);
+        } catch (Exception e) {
+            log.error("工作台素材生成失败 projectId={}", projectId, e);
+            job.setStatus("FAILED");
+            job.setMessage("素材生成失败: " + e.getMessage());
+            job.setErrorMessage(e.getMessage());
+            jobRepository.save(job);
+        }
+    }
+
+    private Path usableMediaPath(String path) {
+        if (path == null || path.isBlank()) {
+            return null;
+        }
+        try {
+            Path target = Paths.get(path).toAbsolutePath().normalize();
+            if (Files.exists(target) && Files.size(target) >= 1024) {
+                return target;
+            }
+        } catch (Exception ignored) {
+            // 路径不可用时走自动生成
+        }
+        return null;
+    }
+
+    private String buildImagePrompt(Project project, Storyboard scene) {
+        String copywriting = scene.getCopywriting();
+        String visualPrompt = scene.getVisualPrompt();
+        if ((copywriting == null || copywriting.isBlank())
+                && (visualPrompt == null || visualPrompt.isBlank())) {
+            return project.getTitle();
+        }
+        if (copywriting == null || copywriting.isBlank()) {
+            return visualPrompt;
+        }
+        if (visualPrompt == null || visualPrompt.isBlank()) {
+            return copywriting;
+        }
+        return "镜头文案：" + copywriting + "\n画面描述：" + visualPrompt;
+    }
+
+    private boolean writeLibraryImage(Project project, Storyboard scene, Path target) {
+        try {
+            String key = project.getScenicSpot() == null || project.getScenicSpot().isBlank()
+                    ? project.getCity() : project.getScenicSpot();
+            List<Map<String, Object>> items = ragAssetLibraryService.list("scenic", key, "", 80);
+            if (items.isEmpty()) {
+                items = ragAssetLibraryService.list("", key, "", 80);
+            }
+            if (items.isEmpty()) {
+                return false;
+            }
+            String matchText = buildImagePrompt(project, scene);
+            int sceneNo = scene.getSceneNo() == null ? 1 : scene.getSceneNo();
+            int index = Math.floorMod(java.util.Objects.hash(sceneNo, matchText), items.size());
+            String relative = String.valueOf(items.get(index).get("relativePath"));
+            Path source = ragAssetLibraryService.resolveAsset(relative);
+            BufferedImage original = ImageIO.read(source.toFile());
+            if (original == null) {
+                return false;
+            }
+            BufferedImage cover = new BufferedImage(1280, 720, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = cover.createGraphics();
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            double scale = Math.max(1280.0 / original.getWidth(), 720.0 / original.getHeight());
+            int w = (int) Math.round(original.getWidth() * scale);
+            int h = (int) Math.round(original.getHeight() * scale);
+            int x = (1280 - w) / 2;
+            int y = (720 - h) / 2;
+            g.setColor(Color.BLACK);
+            g.fillRect(0, 0, 1280, 720);
+            g.drawImage(original, x, y, w, h, null);
+            g.dispose();
+            ImageIO.write(cover, "png", target.toFile());
+            return true;
+        } catch (Exception e) {
+            log.warn("RAG 实拍图读取失败，使用本地演示画面: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    private void applyWatermark(File image, Project project, int sceneNo) throws Exception {
+        byte[] original = Files.readAllBytes(image.toPath());
+        String payload = watermarkService.buildPayload(project.getId(), sceneNo,
+                project.getCity() == null ? project.getDestination() : project.getCity(),
+                project.getScenicSpot());
+        Map<String, Object> embedded = watermarkService.embed(original, payload);
+        Files.write(image.toPath(), (byte[]) embedded.get("image"));
+
+        ComplianceRecord record = new ComplianceRecord();
+        record.setRecordType("WATERMARK");
+        record.setProjectId(project.getId());
+        record.setShotSeq(sceneNo);
+        record.setPayload(payload);
+        record.setDigest((String) embedded.get("digest"));
+        record.setDetail("LSB-PIXEL 隐形水印写入：" + image.getName());
+        record.setOperator("WORKBENCH_DEMO");
+        complianceRecordRepository.save(record);
+    }
+}
