@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Check, Film, Refresh, Switch } from '@element-plus/icons-vue'
 import { useTaskStore } from '@/stores/tasks'
 import { useComplianceStore } from '@/stores/compliance'
@@ -28,6 +28,14 @@ const canEdit = computed(() => task.value?.status === 'completed')
 const selectedShot = computed(() => editing.value.find((s) => s.seq === selectedSeq.value) ?? editing.value[0] ?? null)
 const selectedFindings = computed(() => (selectedShot.value ? checkShot(selectedShot.value) : []))
 const selectedSeverity = computed(() => highestSeverity(selectedFindings.value))
+const saving = ref(false)
+const hasUnsavedChanges = computed(() => editing.value.length !== originalShots.value.length
+  || editing.value.some((shot) => {
+    const original = originalShots.value.find((item) => item.id === shot.id)
+    return !original || shot.visual !== original.visual || shot.script !== original.script
+      || shot.voiceover !== original.voiceover || shot.emotion !== original.emotion
+      || shot.duration !== original.duration
+  }))
 
 const previewPlaying = ref(false)
 const previewProgress = ref(0)
@@ -67,46 +75,77 @@ function serialLabel(item: { serialNo?: number | null; id: string }) {
   return `第 ${editableTasks.value.findIndex((entry) => entry.id === item.id) + 1} 个项目`
 }
 
-async function save() {
-  if (!task.value) return
+async function save(): Promise<boolean> {
+  if (!task.value || !canEdit.value || saving.value) return false
+  const manualVoiceChanged = editing.value.some((shot) => {
+    const original = originalShots.value.find((item) => item.id === shot.id)
+    return original && original.voiceover !== shot.voiceover
+      && /_custom_voice_/i.test(shot.voicePath || '')
+  })
   for (const shot of editing.value) {
     const findings = checkShot(shot)
     if (findings.some((f) => f.severity === 'high')) {
       complianceStore.runSafetyCheck(shot, `镜头 ${shot.seq}`)
       ElMessage.error(`镜头 ${shot.seq} 存在违规内容，已拦截保存`)
-      return
+      return false
     }
   }
-  for (const shot of editing.value) {
-    const original = originalShots.value.find((item) => item.id === shot.id)
-    if (!original) continue
-    if (original.voiceover !== shot.voiceover || original.emotion !== shot.emotion) shot.voicePath = ''
-    if (original.visual !== shot.visual || original.script !== shot.script) shot.imagePath = ''
-  }
   complianceStore.runSafetyCheck(selectedShot.value ?? { script: '', voiceover: '', visual: '' }, `任务 ${task.value.id}`)
+  saving.value = true
   const saved = await taskStore.saveShots(task.value.id, editing.value)
+  saving.value = false
   if (!saved) {
     ElMessage.error('分镜保存失败，请确认后端已重启')
+    return false
+  }
+  syncEditing()
+  ElMessage.success('分镜已保存并通过合规校验')
+  if (manualVoiceChanged) {
+    ElMessage.warning('已保留手动上传的配音；台词修改不会替换该音频，请上传对应的新配音')
+  }
+  return true
+}
+
+function syncScriptToVoiceover() {
+  if (!selectedShot.value) return
+  selectedShot.value.voiceover = selectedShot.value.script
+}
+
+async function regenerateAllStoryboards() {
+  if (!task.value) return
+  try {
+    await ElMessageBox.confirm('将重新调用阶段二生成整套分镜，并覆盖当前手工修改。是否继续？', '重新生成全部分镜', {
+      type: 'warning'
+    })
+  } catch {
     return
   }
-  originalShots.value = task.value.shots.map((s) => ({ ...s }))
-  ElMessage.success('分镜已保存并通过合规校验')
+  try {
+    const next = await taskStore.regenerateShot(task.value.id, selectedShot.value?.id ?? '')
+    if (!next) return
+    syncEditing()
+    ElMessage.success('整套分镜已重新生成')
+  } catch (error: any) {
+    ElMessage.error(error?.message || '阶段二分镜生成失败')
+  }
 }
 
-async function regenerateShot(shot: StoryboardShot) {
+async function renderVideo() {
   if (!task.value) return
-  const next = await taskStore.regenerateShot(task.value.id, shot.id)
-  if (!next) return
-  const index = editing.value.findIndex((s) => s.id === shot.id)
-  if (index >= 0) editing.value.splice(index, 1, { ...next })
-  syncEditing()
-  ElMessage.success(`镜头 ${shot.seq} 已重新生成`)
-}
-
-function renderVideo() {
-  if (!task.value) return
+  if (hasUnsavedChanges.value && !(await save())) return
   taskStore.renderVideoForTask(task.value.id)
-  ElMessage.success('已提交一键成片任务')
+  ElMessage.success('已提交按修改重新生成并成片任务')
+}
+
+async function composeOnly() {
+  if (!task.value) return
+  if (hasUnsavedChanges.value) {
+    ElMessage.warning('请先保存分镜；内容变化后应选择按修改重新生成并成片')
+    return
+  }
+  const ok = await taskStore.composeVideoForTask(task.value.id)
+  if (ok) ElMessage.success('现有素材重新合成完成')
+  else ElMessage.error(taskStore.findTask(task.value.id)?.error || '现有素材不完整，无法直接合成')
 }
 
 function togglePreview() {
@@ -154,7 +193,11 @@ onUnmounted(stopPreview)
               <el-option v-for="item in editableTasks" :key="item.id" :label="`${item.title}（${serialLabel(item)}）`" :value="item.id" />
             </el-select>
             <StatusTag :status="task.status" />
-            <el-button v-if="task.status === 'completed'" type="primary" :icon="Film" @click="renderVideo">一键成片</el-button>
+            <el-tag v-if="task.renderOutdated" type="warning" effect="light">旧成片待更新</el-tag>
+            <template v-if="task.status === 'completed'">
+              <el-button type="primary" :icon="Film" @click="renderVideo">按修改重新生成并成片</el-button>
+              <el-button :icon="Film" @click="composeOnly">仅重新合成</el-button>
+            </template>
           </div>
         </div>
         <StageProgress :stage="task.stage" :status="task.status" :progress="task.progress" />
@@ -191,9 +234,9 @@ onUnmounted(stopPreview)
         <div class="band-title">
           <div>
             <h2>镜头编辑</h2>
-            <p class="sub">修改后保存分镜，重新成片时将根据最新文案、画面描述和配音台词生成素材</p>
+            <p class="sub">文案影响画面选材，配音台词决定声音和字幕；按修改重新生成会先保存编辑。</p>
           </div>
-          <el-button type="primary" :icon="Check" :disabled="!canEdit" @click="save">保存分镜</el-button>
+          <el-button type="primary" :icon="Check" :disabled="!canEdit || saving" :loading="saving" @click="save">保存分镜</el-button>
         </div>
         <div v-if="!canEdit" class="empty-tip">任务尚未完成，镜头生成后即可编辑</div>
         <div v-else-if="selectedShot" class="editor-grid">
@@ -207,7 +250,10 @@ onUnmounted(stopPreview)
               <el-input v-model="selectedShot.script" type="textarea" :rows="2" resize="none" />
             </div>
             <div class="field-row">
-              <label>配音台词</label>
+              <div class="field-label">
+                <label>配音台词</label>
+                <el-button link type="primary" size="small" @click="syncScriptToVoiceover">使用文案作为台词</el-button>
+              </div>
               <el-input v-model="selectedShot.voiceover" type="textarea" :rows="2" resize="none" />
             </div>
             <div class="field-row">
@@ -217,8 +263,8 @@ onUnmounted(stopPreview)
               </el-select>
             </div>
             <div class="field-row">
-              <label>配乐风格</label>
-              <el-select v-model="selectedShot.music" class="full-select">
+              <label>配乐风格（暂未接入生成）</label>
+              <el-select v-model="selectedShot.music" class="full-select" disabled>
                 <el-option v-for="music in musicStyles" :key="music" :label="music" :value="music" />
               </el-select>
             </div>
@@ -256,7 +302,7 @@ onUnmounted(stopPreview)
               <div class="mono muted">SHA-256：{{ selectedShot.watermark?.digest || '待生成' }}</div>
             </div>
             <div class="shot-actions">
-              <el-button size="small" type="primary" plain :icon="Refresh" @click="regenerateShot(selectedShot)">重新生成</el-button>
+              <el-button size="small" type="primary" plain :icon="Refresh" @click="regenerateAllStoryboards">重新生成整套分镜</el-button>
             </div>
           </div>
         </div>
@@ -354,6 +400,13 @@ onUnmounted(stopPreview)
 .field-row label {
   font-size: 12px;
   color: var(--muted);
+}
+
+.field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .field-row:first-child {

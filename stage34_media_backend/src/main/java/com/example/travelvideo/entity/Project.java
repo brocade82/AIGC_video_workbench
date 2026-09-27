@@ -57,6 +57,9 @@ public class Project {
 
     private Boolean resultVideoReady = false;
 
+    /** 分镜或素材已修改，现有成片仍是上一版。 */
+    private Boolean renderOutdated = false;
+
     /**
      * 项目描述
      */

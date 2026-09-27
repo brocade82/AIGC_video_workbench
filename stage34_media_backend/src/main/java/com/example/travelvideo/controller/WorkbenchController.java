@@ -176,6 +176,10 @@ public class WorkbenchController {
 
     @PostMapping("/projects/{projectId}/render")
     public Job render(@PathVariable Long projectId) {
+        Project project = projectRepository.findById(projectId)
+                .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
+        projectService.requireExistingMedia(projectId,
+                WorkbenchMediaOptionsService.MINIMAX.equals(project.getVideoProvider()));
         Job job = newJob(projectId, "WORKBENCH_VIDEO_RENDER");
         jobRepository.save(job);
         videoService.render(projectId, job.getId());

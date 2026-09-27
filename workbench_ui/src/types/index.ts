@@ -41,6 +41,7 @@ export interface StoryboardShot {
   script: string
   visual: string
   voiceover: string
+  subtitle?: string
   music: string
   emotion: string
   duration: number
@@ -77,6 +78,7 @@ export interface GenerateTask {
   shots: StoryboardShot[]
   videoUrl?: string
   videoReady?: boolean
+  renderOutdated?: boolean
   renderJobId?: number
   estimatedSizeMb?: number
   backendSynced?: boolean

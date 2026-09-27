@@ -50,7 +50,7 @@ async function removeTask(id: string) {
 
 function render(id: string) {
   taskStore.renderVideoForTask(id)
-  ElMessage.success('已提交视频合成任务')
+  ElMessage.success('已提交素材生成与成片任务')
 }
 </script>
 
@@ -107,7 +107,7 @@ function render(id: string) {
         <el-table-column label="操作" width="280" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="goDetail(row.id)">详情</el-button>
-            <el-button v-if="row.status === 'completed' && !row.videoReady" link type="primary" :icon="Film" @click="render(row.id)">一键合成</el-button>
+            <el-button v-if="row.status === 'completed' && !row.videoReady" link type="primary" :icon="Film" @click="render(row.id)">生成素材并成片</el-button>
             <el-button v-if="row.status === 'completed' && row.videoReady" link type="success" @click="router.push('/videos')">查看成片</el-button>
             <el-button v-if="row.status === 'failed'" link type="warning" @click="retry(row.id)">重试</el-button>
             <el-button link type="danger" @click="removeTask(row.id)">删除</el-button>

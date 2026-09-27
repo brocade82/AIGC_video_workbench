@@ -18,14 +18,18 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -133,6 +137,132 @@ class WorkbenchProjectServiceTest {
                 parsed.getStoryboard().get(0).getCandidateImages().get(0).getLocalPath());
         assertEquals(0.62,
                 parsed.getStoryboard().get(0).getCandidateImages().get(0).getScore());
+    }
+
+    @Test
+    void savingEditedShotInvalidatesOnlyDependentGeneratedMedia() {
+        Project project = new Project();
+        project.setId(7L);
+        project.setVideoStyle("唯美抒情");
+        project.setResultVideoReady(true);
+        Storyboard shot = existingShot(project, 11L, "旧文案", "旧画面", "旧台词",
+                "data/projects/p7/scene_1.png", "data/projects/p7/scene_1_api.mp4",
+                "data/projects/p7/scene_1_voice.wav");
+        when(projectRepository.findById(7L)).thenReturn(Optional.of(project));
+        when(storyboardRepository.findByProjectIdOrderBySceneNo(7L)).thenReturn(List.of(shot));
+
+        WorkbenchProjectService service = projectService();
+        service.saveShots(7L, List.of(editedShot(11L, "新文案", "新画面", "新台词", shot)));
+
+        assertEquals(11L, shot.getId());
+        assertEquals("新文案", project.getDescription());
+        assertNull(shot.getImagePath());
+        assertNull(shot.getVideoPath());
+        assertNull(shot.getVoicePath());
+        assertTrue(project.getRenderOutdated());
+        verify(storyboardRepository, never()).deleteAll(anyList());
+    }
+
+    @Test
+    void savingEditedShotKeepsUserSelectedImageAndVoice() {
+        Project project = new Project();
+        project.setId(7L);
+        project.setVideoStyle("唯美抒情");
+        String image = "data/projects/p7/scene_1_library.jpg";
+        String voice = "data/projects/p7/scene_1_custom_voice_123.wav";
+        Storyboard shot = existingShot(project, 11L, "旧文案", "旧画面", "旧台词",
+                image, "data/projects/p7/scene_1_api.mp4", voice);
+        when(projectRepository.findById(7L)).thenReturn(Optional.of(project));
+        when(storyboardRepository.findByProjectIdOrderBySceneNo(7L)).thenReturn(List.of(shot));
+
+        projectService().saveShots(7L, List.of(editedShot(11L, "新文案", "新画面", "新台词", shot)));
+
+        assertEquals(image, shot.getImagePath());
+        assertEquals(voice, shot.getVoicePath());
+        assertNull(shot.getVideoPath());
+    }
+
+    @Test
+    void changingOnlyNarrationKeepsExistingVisualMedia() {
+        Project project = new Project();
+        project.setId(7L);
+        project.setVideoStyle("唯美抒情");
+        String image = "data/projects/p7/scene_1.png";
+        String video = "data/projects/p7/scene_1_api.mp4";
+        Storyboard shot = existingShot(project, 11L, "文案", "画面", "旧台词",
+                image, video, "data/projects/p7/scene_1_voice.wav");
+        when(projectRepository.findById(7L)).thenReturn(Optional.of(project));
+        when(storyboardRepository.findByProjectIdOrderBySceneNo(7L)).thenReturn(List.of(shot));
+
+        projectService().saveShots(7L, List.of(editedShot(11L, "文案", "画面", "新台词", shot)));
+
+        assertEquals(image, shot.getImagePath());
+        assertEquals(video, shot.getVideoPath());
+        assertNull(shot.getVoicePath());
+    }
+
+    @Test
+    void unchangedShotDoesNotMarkExistingVideoOutdatedForNullPaths() {
+        Project project = new Project();
+        project.setId(7L);
+        project.setVideoStyle("唯美抒情");
+        project.setResultVideoReady(true);
+        Storyboard shot = existingShot(project, 11L, "文案", "画面", "台词",
+                "data/projects/p7/scene_1.png", "", "data/projects/p7/scene_1_voice.wav");
+        Map<String, Object> payload = new HashMap<>(editedShot(11L, "文案", "画面", "台词", shot));
+        payload.put("musicPath", "");
+        shot.setVideoPath(null);
+        shot.setMusicPath(null);
+        when(projectRepository.findById(7L)).thenReturn(Optional.of(project));
+        when(storyboardRepository.findByProjectIdOrderBySceneNo(7L)).thenReturn(List.of(shot));
+
+        projectService().saveShots(7L, List.of(payload));
+
+        assertTrue(shot.getVideoPath().isBlank());
+        assertEquals(false, project.getRenderOutdated());
+    }
+
+    private WorkbenchProjectService projectService() {
+        return new WorkbenchProjectService(projectRepository, storyboardRepository, jobRepository,
+                complianceRecordRepository, wenlvAIProvider, demoStoryboardService,
+                ragAssetLibraryService(), mediaOptionsService, false);
+    }
+
+    private RagAssetLibraryService ragAssetLibraryService() {
+        return new RagAssetLibraryService("../stage2_text_engine/zj_wenlv_rag/assets/img");
+    }
+
+    private Storyboard existingShot(Project project, Long id, String copywriting, String visual,
+                                    String narration, String image, String video, String voice) {
+        Storyboard shot = new Storyboard();
+        shot.setId(id);
+        shot.setProject(project);
+        shot.setSceneNo(1);
+        shot.setSceneType("中景");
+        shot.setTransition("切");
+        shot.setCopywriting(copywriting);
+        shot.setVisualPrompt(visual);
+        shot.setNarration(narration);
+        shot.setSubtitle(narration);
+        shot.setEmotion("温暖");
+        shot.setDuration(5);
+        shot.setImagePath(image);
+        shot.setVideoPath(video);
+        shot.setVoicePath(voice);
+        return shot;
+    }
+
+    private Map<String, Object> editedShot(Long id, String copywriting, String visual,
+                                            String narration, Storyboard previous) {
+        return Map.ofEntries(
+                Map.entry("id", id), Map.entry("sceneNo", 1),
+                Map.entry("sceneType", "中景"), Map.entry("transition", "切"),
+                Map.entry("copywriting", copywriting), Map.entry("visualPrompt", visual),
+                Map.entry("narration", narration), Map.entry("subtitle", narration),
+                Map.entry("emotion", "温暖"), Map.entry("duration", 5),
+                Map.entry("imagePath", previous.getImagePath()),
+                Map.entry("videoPath", previous.getVideoPath()),
+                Map.entry("voicePath", previous.getVoicePath()));
     }
 
     private GenerateResponseDto.StoryboardShotDto shot(

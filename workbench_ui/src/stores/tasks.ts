@@ -9,6 +9,7 @@ import {
   fetchProjectDetail,
   fetchProjects,
   generateAssets,
+  renderVideo as composeExistingAssets,
   regenerateStoryboard,
   createStoryboards,
   updateStoryboard
@@ -73,11 +74,12 @@ function shotFromRemote(remote: any, task: GenerateTask): StoryboardShot {
     script: remote.copywriting || remote.narration || '',
     visual: remote.visualPrompt || '',
     voiceover: remote.narration || '',
+    subtitle: remote.subtitle || remote.narration || '',
     music: remote.musicPath ? '项目音轨' : '国风弦乐',
     emotion: remote.emotion || '温暖',
     duration: remote.duration || 5,
     sceneKey: sceneKeyFor(scene),
-    imageUrl: remote.imageUrl || remote.libraryUrl || '',
+    imageUrl: remote.imagePath ? (remote.imageUrl || remote.libraryUrl || '') : '',
     videoUrl: remote.videoUrl || '',
     voiceUrl: remote.voiceUrl || '',
     musicUrl: remote.musicUrl || '',
@@ -118,11 +120,14 @@ function taskFromProject(project: any): GenerateTask {
     status: ready ? 'completed' : projectStatusToTask(project.status),
     progress: ready ? 100 : 0,
     stage,
-    stageLabel: ready ? '成片已就绪' : project.status === 'MEDIA_READY' ? '素材就绪' : '分镜就绪',
+    stageLabel: ready
+      ? (project.renderOutdated ? '分镜已修改，旧成片待更新' : '成片已就绪')
+      : project.status === 'MEDIA_READY' ? '素材就绪' : '分镜就绪',
     createdAt: project.createdAt || new Date().toISOString(),
     shots: [],
     videoUrl: mediaUrl(project.resultVideoUrl, project.updatedAt),
     videoReady: ready,
+    renderOutdated: Boolean(project.renderOutdated),
     backendSynced: true,
     estimatedSizeMb: Math.round(durationSeconds(project.duration) * 0.8)
   }
@@ -139,7 +144,9 @@ function taskFromDetail(detail: any): GenerateTask {
       task.status = 'running'
       task.stage = 'image'
     } else if (latest.status === 'FAILED') {
-      task.status = 'failed'
+      task.status = task.videoReady ? 'completed' : 'failed'
+      task.stageLabel = task.videoReady ? '更新失败，旧成片仍可用' : '生成失败'
+      task.error = latest.errorMessage || latest.message
     }
   }
   return task
@@ -217,9 +224,9 @@ export const useTaskStore = defineStore('tasks', () => {
     await ensureDetail(id)
   }
 
-  async function pollJobAndUpdate(task: GenerateTask, jobId: number) {
+  async function pollJobAndUpdate(task: GenerateTask, jobId: number, stage: TaskStage = 'image') {
     task.status = 'running'
-    task.stage = 'image'
+    task.stage = stage
     while (true) {
       await sleep(1200)
       const job = await fetchJob(jobId)
@@ -241,6 +248,7 @@ export const useTaskStore = defineStore('tasks', () => {
   async function renderVideoForTask(id: string) {
     const task = findTask(id)
     if (!task?.projectId || !task.projectId) return
+    const hadVideo = Boolean(task.videoReady)
     task.status = 'running'
     task.stage = 'image'
     task.stageLabel = '生成分镜画面与音频'
@@ -248,7 +256,13 @@ export const useTaskStore = defineStore('tasks', () => {
     try {
       const mediaJob = await generateAssets(task.projectId)
       const mediaOk = await pollJobAndUpdate(task, mediaJob.id)
-      if (!mediaOk) return
+      if (!mediaOk) {
+        if (hadVideo) {
+          task.status = 'completed'
+          task.stageLabel = '更新失败，旧成片仍可用'
+        }
+        return
+      }
       task.stage = 'compose'
       task.status = 'completed'
       task.stage = 'compose'
@@ -256,11 +270,47 @@ export const useTaskStore = defineStore('tasks', () => {
       task.progress = 100
       task.videoUrl = mediaUrl(`/data/outputs/project_${task.projectId}/final.mp4`)
       task.videoReady = true
+      task.renderOutdated = false
       await ensureDetail(id)
     } catch (error: any) {
-      task.status = 'failed'
+      task.status = hadVideo ? 'completed' : 'failed'
       task.error = error?.message || '视频生成失败'
-      task.stageLabel = '生成失败'
+      task.stageLabel = hadVideo ? '更新失败，旧成片仍可用' : '生成失败'
+    }
+  }
+
+  async function composeVideoForTask(id: string) {
+    const task = findTask(id)
+    if (!task?.projectId) return false
+    const hadVideo = Boolean(task.videoReady)
+    task.status = 'running'
+    task.stage = 'compose'
+    task.stageLabel = '使用现有素材重新合成'
+    task.progress = 5
+    try {
+      const job = await composeExistingAssets(task.projectId)
+      const ok = await pollJobAndUpdate(task, job.id, 'compose')
+      if (!ok) {
+        if (hadVideo) {
+          task.status = 'completed'
+          task.stageLabel = '合成失败，旧成片仍可用'
+        }
+        return false
+      }
+      task.status = 'completed'
+      task.stage = 'compose'
+      task.stageLabel = '重新合成完成'
+      task.progress = 100
+      task.videoUrl = mediaUrl(`/data/outputs/project_${task.projectId}/final.mp4`)
+      task.videoReady = true
+      task.renderOutdated = false
+      await ensureDetail(id)
+      return true
+    } catch (error: any) {
+      task.status = hadVideo ? 'completed' : 'failed'
+      task.stageLabel = hadVideo ? '合成失败，旧成片仍可用' : '重新合成失败'
+      task.error = error?.message || '现有素材不完整，无法直接合成'
+      return false
     }
   }
 
@@ -314,7 +364,8 @@ export const useTaskStore = defineStore('tasks', () => {
       visualPrompt: shot.visual,
       copywriting: shot.script,
       narration: shot.voiceover,
-      subtitle: shot.voiceover,
+      subtitle: shot.voiceover !== task.shots.find((item) => item.id === shot.id)?.voiceover
+        ? shot.voiceover : (shot.subtitle || shot.voiceover),
       emotion: shot.emotion || '温暖',
       duration: shot.duration || 5,
       imagePath: shot.imagePath || '',
@@ -323,17 +374,12 @@ export const useTaskStore = defineStore('tasks', () => {
       musicPath: shot.musicPath || ''
     }))
     try {
-      const saved = await createStoryboards(task.projectId, remote)
-      task.shots = saved.map((item: any, index: number) => {
-        const base = { ...shots[index], id: String(item.id), seq: index + 1, sceneNo: index + 1 }
-        return {
-          ...base,
-          imageUrl: item.imageUrl || item.libraryUrl || shots[index]?.imageUrl || '',
-          videoUrl: item.videoUrl || shots[index]?.videoUrl || '',
-          voiceUrl: item.voiceUrl || shots[index]?.voiceUrl || '',
-          musicUrl: item.musicUrl || shots[index]?.musicUrl || ''
-        }
-      })
+      const detail = await createStoryboards(task.projectId, remote)
+      task.renderOutdated = Boolean(detail.renderOutdated)
+      task.shots = (detail.storyboards ?? []).map((item: any) => ({
+        ...shotFromRemote(item, task),
+        safety: shots.find((shot) => String(shot.id) === String(item.id))?.safety ?? []
+      }))
       return true
     } catch {
       return false
@@ -386,6 +432,7 @@ export const useTaskStore = defineStore('tasks', () => {
     ensureDetail,
     refreshProject,
     renderVideoForTask,
+    composeVideoForTask,
     retryTask,
     removeTask,
     saveShots,

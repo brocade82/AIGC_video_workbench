@@ -210,6 +210,7 @@ public class VideoService {
 
             project.setResultVideoPath(finalPath);
             project.setResultVideoReady(true);
+            project.setRenderOutdated(false);
             project.setStatus("COMPLETED");
             projectRepository.save(project);
 

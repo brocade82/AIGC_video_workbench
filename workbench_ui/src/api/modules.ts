@@ -48,7 +48,7 @@ export async function fetchStoryboards(projectId: number | string) {
 
 export async function createStoryboards(projectId: number | string, shots: any[]) {
   const response = await http.put<any>(`/workbench/projects/${projectId}/storyboards`, shots)
-  return response.data.storyboards ?? []
+  return response.data
 }
 
 export async function updateStoryboard(id: string | number, shot: Record<string, unknown>) {

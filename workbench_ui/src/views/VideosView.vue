@@ -20,7 +20,7 @@ const previewing = ref<string | null>(null)
 const previewVisible = ref(false)
 const previewVolume = ref(100)
 
-const videos = computed(() => taskStore.tasks.filter((t) => t.status === 'completed'))
+const videos = computed(() => taskStore.tasks.filter((t) => t.status === 'completed' && t.videoReady))
 const previewTask = computed(() => taskStore.findTask(previewing.value ?? '') ?? null)
 
 function coverKey(task: GenerateTask) {
@@ -108,9 +108,10 @@ async function download(task: GenerateTask) {
   }
 }
 
-function rerender(task: GenerateTask) {
-  taskStore.renderVideoForTask(task.id)
-  ElMessage.success('已提交重新合成任务')
+async function rerender(task: GenerateTask) {
+  const ok = await taskStore.composeVideoForTask(task.id)
+  if (ok) ElMessage.success('现有素材重新合成完成')
+  else ElMessage.error(taskStore.findTask(task.id)?.error || '现有素材不完整，无法直接合成')
 }
 
 async function removeVideo(task: GenerateTask) {
@@ -136,7 +137,7 @@ async function removeVideo(task: GenerateTask) {
       <div class="band-title">
         <div>
           <h2>成片库</h2>
-          <p class="sub">已完成任务自动产出 MP4 成片，支持浏览器预览、本机播放、下载与重新合成</p>
+          <p class="sub">已完成任务自动产出 MP4 成片；这里的重新合成只使用现有素材，不调用生成 API。</p>
         </div>
         <el-button type="primary" :icon="VideoPlay" @click="router.push('/generate')">生成新视频</el-button>
       </div>
@@ -156,6 +157,7 @@ async function removeVideo(task: GenerateTask) {
               <div class="video-title">{{ video.title }}</div>
               <el-tag v-if="isRealVideo(video)" type="success" size="small" effect="light">MP4</el-tag>
               <el-tag v-else type="info" size="small" effect="light">演示</el-tag>
+              <el-tag v-if="video.renderOutdated" type="warning" size="small" effect="light">旧版待更新</el-tag>
             </div>
             <div class="muted video-meta">
               第 {{ video.serialNo || index + 1 }} 个 · {{ video.completedAt }} · {{ formatSize(video.estimatedSizeMb ?? video.params.duration * 0.82) }}
@@ -170,7 +172,7 @@ async function removeVideo(task: GenerateTask) {
                 @click="playLocal(video)"
               >本机播放</el-button>
               <el-button size="small" type="primary" plain :icon="Download" :loading="exporting === video.id" @click="download(video)">下载 MP4</el-button>
-              <el-button size="small" :icon="Film" @click="rerender(video)">重新合成</el-button>
+              <el-button size="small" :icon="Film" @click="rerender(video)">仅重新合成</el-button>
               <el-button size="small" type="danger" plain :icon="Delete" @click="removeVideo(video)">删除</el-button>
             </div>
           </div>
