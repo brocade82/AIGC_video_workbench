@@ -1,19 +1,27 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { CircleCheck, Lock, MagicStick, UploadFilled } from '@element-plus/icons-vue'
-import type { GenerateParams, MediaOptions } from '@/types'
-import { fetchMediaOptions } from '@/api/modules'
+import { MagicStick, UploadFilled } from '@element-plus/icons-vue'
+import type { AssetItem, GenerateParams, MediaOptions } from '@/types'
+import { fetchAssetCatalog, fetchMediaOptions } from '@/api/modules'
 import { audiences, cities, intangibleTopics, scenicSites, styles } from '@/utils/mock'
 import { useTaskStore } from '@/stores/tasks'
-import { useComplianceStore } from '@/stores/compliance'
+import { mapAsset, useAssetStore } from '@/stores/assets'
 import SceneThumb from '@/components/SceneThumb.vue'
 import { checkText } from '@/utils/safety'
 
 const router = useRouter()
 const taskStore = useTaskStore()
-const complianceStore = useComplianceStore()
+const assetStore = useAssetStore()
+const sourceInput = ref('')
+const uploadedAssets = ref<AssetItem[]>([])
+const uploadingCount = ref(0)
+const imagePickerOpen = ref(false)
+const libraryImages = ref<AssetItem[]>([])
+const libraryPage = ref(1)
+const libraryTotal = ref(0)
+const libraryLoading = ref(false)
 type AssetCategoryKey = 'city' | 'intangible' | 'scenic'
 
 const assetCategories: Array<{ key: AssetCategoryKey; label: string; description: string; options: string[] }> = [
@@ -31,10 +39,10 @@ const form = reactive<GenerateParams>({
   duration: 30,
   voiceProvider: 'edge',
   videoProvider: 'local',
+  musicProvider: 'none',
+  musicPrompt: '',
   dialogue: '',
-  customAssets: [],
-  styleLock: true,
-  copyrightEnabled: true
+  customAssets: []
 })
 
 const mediaOptions = ref<MediaOptions | null>(null)
@@ -46,6 +54,7 @@ onMounted(async () => {
     mediaOptions.value = options
     form.voiceProvider = options.defaultVoiceProvider
     form.videoProvider = options.defaultVideoProvider
+    form.musicProvider = options.defaultMusicProvider
   } catch {
     mediaOptionsError.value = '服务选项加载失败，请刷新页面后重试'
   }
@@ -75,6 +84,8 @@ const selectedVoiceLabel = computed(() => mediaOptions.value?.voiceProviders
   .find((option) => option.id === form.voiceProvider)?.label ?? '加载中')
 const selectedVideoLabel = computed(() => mediaOptions.value?.videoProviders
   .find((option) => option.id === form.videoProvider)?.label ?? '加载中')
+const selectedMusicLabel = computed(() => mediaOptions.value?.musicProviders
+  .find((option) => option.id === form.musicProvider)?.label ?? '加载中')
 
 function selectAssetCategory(category: AssetCategoryKey) {
   activeAssetCategory.value = category
@@ -86,31 +97,91 @@ function assetOptionLabel(category: AssetCategoryKey, value: string) {
   return site ? `${site.name}（${site.city}）` : value
 }
 
-function handleFileChange(file: { name: string }) {
-  form.customAssets = [...new Set([...form.customAssets, file.name])]
+async function handleFileChange(file: { name: string; raw?: File }) {
+  if (!file.raw) return
+  uploadingCount.value++
+  try {
+    const asset = await assetStore.uploadAsset(file.raw, sourceInput.value)
+    uploadedAssets.value.push(asset)
+    if (asset.type === 'image' && asset.license === 'authorized') {
+      form.customAssets = [...form.customAssets, asset.id]
+      ElMessage.success(`${file.name} 已保存并选用于本次生成`)
+    } else if (asset.type === 'image') {
+      ElMessage.warning(`${file.name} 已保存到素材库，授权通过后才能用于生成`)
+    } else {
+      ElMessage.success(`${file.name} 已保存到素材库`)
+    }
+  } catch {
+    ElMessage.error(`${file.name} 上传失败，请重试`)
+  } finally {
+    uploadingCount.value--
+  }
 }
 
-function handleFileRemove(file: { name: string }) {
-  form.customAssets = form.customAssets.filter((name) => name !== file.name)
+function removeFromForm(asset: AssetItem) {
+  uploadedAssets.value = uploadedAssets.value.filter((item) => item.id !== asset.id)
+  form.customAssets = form.customAssets.filter((id) => id !== asset.id)
 }
+
+function toggleImageSelection(asset: AssetItem) {
+  if (asset.type !== 'image' || asset.license !== 'authorized') return
+  form.customAssets = form.customAssets.includes(asset.id)
+    ? form.customAssets.filter((id) => id !== asset.id)
+    : [...form.customAssets, asset.id]
+}
+
+async function loadLibraryImages() {
+  libraryLoading.value = true
+  try {
+    const catalog = await fetchAssetCatalog({ page: libraryPage.value - 1, size: 24, type: 'image', license: 'REVIEWED' })
+    libraryImages.value = catalog.items.map(mapAsset)
+    libraryTotal.value = catalog.total
+  } catch {
+    libraryImages.value = []
+    libraryTotal.value = 0
+    ElMessage.error('凭证已审核图片加载失败')
+  } finally {
+    libraryLoading.value = false
+  }
+}
+
+function openImagePicker() {
+  imagePickerOpen.value = true
+  if (libraryPage.value === 1) void loadLibraryImages()
+  else libraryPage.value = 1
+}
+
+function chooseExistingImage(asset: AssetItem) {
+  if (!asset.available || asset.license !== 'authorized') return
+  if (!uploadedAssets.value.some((item) => item.id === asset.id)) uploadedAssets.value.push(asset)
+  if (!form.customAssets.includes(asset.id)) form.customAssets = [...form.customAssets, asset.id]
+}
+
+watch(libraryPage, () => {
+  if (imagePickerOpen.value) void loadLibraryImages()
+})
 
 async function submit() {
+  if (uploadingCount.value > 0) {
+    ElMessage.warning('请等待素材上传完成')
+    return
+  }
   if (!mediaOptions.value) {
     ElMessage.error(mediaOptionsError.value || '正在加载服务选项')
     return
   }
   if (!mediaOptions.value.voiceProviders.some((option) => option.id === form.voiceProvider && option.available)
-      || !mediaOptions.value.videoProviders.some((option) => option.id === form.videoProvider && option.available)) {
-    ElMessage.warning('请选择已接入的配音和视频服务')
+      || !mediaOptions.value.videoProviders.some((option) => option.id === form.videoProvider && option.available)
+      || !mediaOptions.value.musicProviders.some((option) => option.id === form.musicProvider && option.available)) {
+    ElMessage.warning('请选择已接入的配音、视频和背景音乐服务')
     return
   }
   if (!activeAssetValue.value) {
     ElMessage.warning(`请选择「${activeAssetCategoryInfo.value.label}」下的具体目录`)
     return
   }
-  const findings = checkText(`${form.city}${form.scenic}${form.theme}${form.audience}${form.style}${form.dialogue}`)
+  const findings = checkText(`${form.city}${form.scenic}${form.theme}${form.audience}${form.style}${form.dialogue}${form.musicPrompt || ''}`)
   if (findings.some((f) => f.severity === 'high')) {
-    complianceStore.runSafetyCheck({ script: `${form.scenic} ${form.theme}`, voiceover: form.dialogue, visual: '' }, '生成参数')
     ElMessage.error('生成参数未通过内容安全预检，请修改后重试')
     return
   }
@@ -135,22 +206,7 @@ async function submit() {
             <p class="sub">填写需求后一键提交，系统将按全链路自动生成短视频</p>
           </div>
         </div>
-        <div class="strategy-row">
-          <div class="strategy-item">
-            <div>
-              <strong>画风锁定</strong>
-              <p class="muted">统一风格后缀与色板，避免同任务画风漂移</p>
-            </div>
-            <el-switch v-model="form.styleLock" />
-          </div>
-          <div class="strategy-item">
-            <div>
-              <strong>隐形水印 + 授权校验</strong>
-              <p class="muted">生成素材嵌入 LSB 溯源水印，替换素材先校验授权</p>
-            </div>
-            <el-switch v-model="form.copyrightEnabled" />
-          </div>
-        </div>
+        <p class="muted">系统会检查生成参数和已选上传素材的授权状态；图片水印能力请在合规中心查看。</p>
         <el-form label-position="top" class="param-form">
           <div class="form-grid">
             <div class="asset-hierarchy-panel">
@@ -226,7 +282,22 @@ async function submit() {
                 />
               </el-select>
             </el-form-item>
+            <el-form-item label="背景音乐服务">
+              <el-select v-model="form.musicProvider" :disabled="!mediaOptions" placeholder="选择背景音乐服务">
+                <el-option
+                  v-for="option in mediaOptions?.musicProviders ?? []"
+                  :key="option.id"
+                  :label="option.available ? option.label : `${option.label}（${option.description}）`"
+                  :value="option.id"
+                  :disabled="!option.available"
+                />
+              </el-select>
+            </el-form-item>
           </div>
+          <el-form-item v-if="form.musicProvider !== 'none'" label="背景音乐描述（可选）">
+            <el-input v-model="form.musicPrompt" type="textarea" :rows="2" maxlength="300"
+              placeholder="留空则使用阶段二生成的首条配乐建议；建议写明风格、乐器和情绪" />
+          </el-form-item>
           <p class="muted media-hint">服务仅在创建任务时选择；重试会沿用原选择。</p>
           <p v-if="mediaOptionsError" class="media-error">{{ mediaOptionsError }}</p>
           <el-form-item label="对话栏">
@@ -242,23 +313,44 @@ async function submit() {
             />
           </el-form-item>
           <el-form-item label="自定义素材（可选）">
-            <el-upload
-              drag
-              multiple
-              :auto-upload="false"
-              accept="image/*,audio/*,video/*"
-              :on-change="handleFileChange"
-              :on-remove="handleFileRemove"
-              class="upload-box"
-            >
-              <el-icon class="upload-icon"><UploadFilled /></el-icon>
-              <div class="upload-text">拖拽素材到这里，或点击选择</div>
-              <template #tip>
-                <div class="muted upload-tip">支持图片、音频、视频，系统将优先使用自定义素材</div>
-              </template>
-            </el-upload>
+            <div class="custom-assets-field">
+              <el-input v-model="sourceInput" placeholder="上传前填写素材来源，供授权校验" clearable class="asset-source-input" />
+              <el-upload
+                drag
+                multiple
+                :auto-upload="false"
+                :show-file-list="false"
+                accept=".png,.jpg,.jpeg,.webp,.wav,.mp3,.aac,.mp4,.mov,.webm"
+                :on-change="handleFileChange"
+                class="upload-box"
+              >
+                <el-icon class="upload-icon"><UploadFilled /></el-icon>
+                <div class="upload-text">拖拽素材到这里，或点击选择</div>
+                <template #tip>
+                  <div class="muted upload-tip">支持 PNG/JPG/WebP、MP3/WAV/AAC、MP4/MOV/WebM；上传后保存到素材库，已授权图片优先用于本次分镜</div>
+                </template>
+              </el-upload>
+              <el-button link type="primary" class="choose-saved-image" @click="openImagePicker">从素材库选择已授权图片</el-button>
+              <p v-if="uploadingCount" class="muted upload-status">正在保存 {{ uploadingCount }} 个素材…</p>
+              <div v-if="uploadedAssets.length" class="uploaded-assets">
+                <div v-for="asset in uploadedAssets" :key="asset.id" class="uploaded-asset">
+                  <img v-if="asset.type === 'image' && asset.url" :src="asset.url" :alt="asset.name" />
+                  <audio v-else-if="asset.type === 'audio' && asset.url" :src="asset.url" controls preload="none" />
+                  <video v-else-if="asset.type === 'video' && asset.url" :src="asset.url" controls preload="metadata" />
+                  <div class="uploaded-asset-info">
+                    <strong :title="asset.name">{{ asset.name }}</strong>
+                    <span class="muted">{{ asset.type === 'image' ? '图片' : asset.type === 'audio' ? '音频' : '视频' }} · 已保存到素材库</span>
+                    <span v-if="asset.type === 'image' && asset.license !== 'authorized'" class="muted">待授权，本次不参与生成</span>
+                    <span v-else-if="asset.type !== 'image'" class="muted">本次不自动用于配音或视频片段</span>
+                  </div>
+                  <el-button v-if="asset.type === 'image' && asset.license === 'authorized'" link type="primary"
+                    @click="toggleImageSelection(asset)">{{ form.customAssets.includes(asset.id) ? '取消选用' : '选用' }}</el-button>
+                  <el-button link type="danger" @click="removeFromForm(asset)">从本页移除</el-button>
+                </div>
+              </div>
+            </div>
           </el-form-item>
-          <el-button type="primary" size="large" class="submit-btn" :icon="MagicStick" :disabled="!mediaOptions" @click="submit">
+          <el-button type="primary" size="large" class="submit-btn" :icon="MagicStick" :disabled="!mediaOptions || uploadingCount > 0" @click="submit">
             一键生成短视频
           </el-button>
         </el-form>
@@ -290,25 +382,30 @@ async function submit() {
           <span class="dialogue-label">对话栏</span>
           <p>{{ form.dialogue.trim() || '未填写自定义对话，将使用系统生成文案' }}</p>
         </div>
-        <p class="muted provider-preview">配音：{{ selectedVoiceLabel }} · 视频：{{ selectedVideoLabel }}</p>
-        <div class="compliance-strip" :class="{ locked: form.styleLock && form.copyrightEnabled }">
-          <el-icon><Lock v-if="form.styleLock && form.copyrightEnabled" /><CircleCheck v-else /></el-icon>
-          <span>
-            {{
-              form.styleLock && form.copyrightEnabled
-                ? '生成策略：画风锁定 + 版权合规模块已启用'
-                : '生成策略：未启用完整合规保护'
-            }}
-          </span>
-        </div>
+        <p class="muted provider-preview">配音：{{ selectedVoiceLabel }} · 视频：{{ selectedVideoLabel }} · 配乐：{{ selectedMusicLabel }}</p>
+        <div class="compliance-strip"><span>高风险文本和画面提示词会由后端拦截；水印与素材来源请在合规中心核验。</span></div>
         <ol class="pipeline">
           <li>RAG 检索浙江文旅真实素材</li>
           <li>LLM 生成文案与结构化分镜</li>
           <li>准备本地或 RAG 图片素材</li>
-          <li>按所选服务生成配音与视频，FFmpeg 合成 MP4</li>
+          <li>按所选服务生成配音、视频与背景音乐，FFmpeg 合成 MP4</li>
         </ol>
       </section>
     </div>
+    <el-dialog v-model="imagePickerOpen" title="选择素材库图片" width="760px">
+      <div v-if="libraryLoading" class="empty-tip">正在加载凭证已审核图片…</div>
+      <div v-else-if="!libraryImages.length" class="empty-tip">暂无凭证已审核图片，可先上传并完成审核</div>
+      <div v-else class="saved-image-grid">
+        <button v-for="asset in libraryImages" :key="asset.id" type="button" class="saved-image-choice"
+          :disabled="!asset.available" @click="chooseExistingImage(asset)">
+          <img v-if="asset.url && asset.available" :src="asset.url" :alt="asset.name" loading="lazy" />
+          <span class="saved-image-name" :title="asset.name">{{ asset.name }}</span>
+          <span class="muted">{{ !asset.available ? '文件不存在' : form.customAssets.includes(asset.id) ? '已选用' : '点击选用' }}</span>
+        </button>
+      </div>
+      <el-pagination v-if="libraryTotal > 24" v-model:current-page="libraryPage" :page-size="24"
+        :total="libraryTotal" layout="total, prev, pager, next" class="picker-pagination" />
+    </el-dialog>
   </div>
 </template>
 
@@ -444,6 +541,113 @@ async function submit() {
 
 .upload-box {
   width: 100%;
+}
+
+.custom-assets-field {
+  width: 100%;
+}
+
+.asset-source-input {
+  margin-bottom: 10px;
+}
+
+.choose-saved-image {
+  margin-top: 8px;
+}
+
+.saved-image-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.saved-image-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  padding: 7px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.saved-image-choice:hover:not(:disabled) {
+  border-color: var(--primary);
+}
+
+.saved-image-choice:disabled {
+  cursor: not-allowed;
+  opacity: .6;
+}
+
+.saved-image-choice img {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border-radius: 5px;
+}
+
+.saved-image-name {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-pagination {
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+.upload-status {
+  margin: 8px 0;
+}
+
+.uploaded-assets {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.uploaded-asset {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.uploaded-asset img,
+.uploaded-asset video {
+  width: 84px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 5px;
+  flex: 0 0 auto;
+}
+
+.uploaded-asset audio {
+  width: 160px;
+  max-width: 40%;
+}
+
+.uploaded-asset-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.uploaded-asset-info strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .upload-icon {

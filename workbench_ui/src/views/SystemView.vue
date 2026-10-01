@@ -1,243 +1,104 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import * as echarts from 'echarts'
-import { useUserStore } from '@/stores/user'
-import { useTaskStore } from '@/stores/tasks'
+import { onMounted, ref } from 'vue'
+import { fetchAssetCatalog, fetchMediaOptions, fetchSystemStatus } from '@/api/modules'
+import { http } from '@/api/http'
+import type { MediaOptions, MediaProviderOption } from '@/types'
 
-const userStore = useUserStore()
-const taskStore = useTaskStore()
-const chartRef = ref<HTMLDivElement | null>(null)
-let chart: echarts.ECharts | null = null
-let resizeHandler: (() => void) | null = null
+type Status = Awaited<ReturnType<typeof fetchSystemStatus>>
+const status = ref<Status | null>(null)
+const options = ref<MediaOptions | null>(null)
+const counts = ref<{ image: number; audio: number; video: number; authorized: number; pending: number; blocked: number } | null>(null)
+const loading = ref(false)
+const error = ref('')
+const apiBase = String(http.defaults.baseURL || '/api')
 
-onMounted(() => {
-  if (!chartRef.value) return
-  chart = echarts.init(chartRef.value)
-  chart.setOption({
-    tooltip: { trigger: 'item' },
-    legend: { bottom: 0, icon: 'circle', textStyle: { color: '#6b7a80', fontSize: 12 } },
-    color: ['#0f766e', '#d97706', '#4f5f66', '#7d8f96'],
-    series: [
-      {
-        type: 'pie',
-        radius: ['46%', '68%'],
-        center: ['50%', '44%'],
-        avoidLabelOverlap: true,
-        itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 },
-        label: { show: false },
-        data: [
-          { value: 42, name: '视频素材' },
-          { value: 31, name: '图片素材' },
-          { value: 18, name: '音频素材' },
-          { value: 9, name: '其他' }
-        ]
-      }
-    ]
-  })
-  resizeHandler = () => chart?.resize()
-  window.addEventListener('resize', resizeHandler)
-})
-
-onUnmounted(() => {
-  if (resizeHandler) window.removeEventListener('resize', resizeHandler)
-  chart?.dispose()
-  chart = null
-})
-
-function saveConfig() {
-  userStore.saveModelConfig()
-  ElMessage.success('模型接入配置已保存')
+async function refresh() {
+  loading.value = true
+  error.value = ''
+  const [systemResult, optionsResult, assetsResult] = await Promise.allSettled([
+    fetchSystemStatus(), fetchMediaOptions(), fetchAssetCatalog({ size: 1 })
+  ])
+  status.value = systemResult.status === 'fulfilled' ? systemResult.value : null
+  options.value = optionsResult.status === 'fulfilled' ? optionsResult.value : null
+  counts.value = assetsResult.status === 'fulfilled' ? assetsResult.value.counts : null
+  if (!status.value || !options.value || !counts.value) error.value = '部分后端状态读取失败，请检查服务后重试'
+  loading.value = false
 }
+onMounted(() => { void refresh() })
 
-async function toggleBackend(value: string | number | boolean) {
-  const enabled = await userStore.setBackendMode(Boolean(value))
-  if (enabled) {
-    ElMessage.success('已连接后端服务，进入联调模式')
-  } else if (Boolean(value)) {
-    ElMessage.warning('后端服务不可用，仍为演示模式')
-  } else {
-    ElMessage.success('已切换为演示模式')
-  }
+function label(list: MediaProviderOption[] | undefined, id: string | undefined) {
+  return list?.find(item => item.id === id)?.label || id || '未设置'
 }
 </script>
 
 <template>
   <div class="page">
-    <div class="two-col">
-      <section class="band">
-        <div class="band-title">
-          <div>
-            <h2>账号与配额</h2>
-            <p class="sub">{{ userStore.profile.name }} · {{ userStore.profile.role }}</p>
-          </div>
-        </div>
-        <div class="quota-box">
-          <div class="quota-head">
-            <span>本月生成配额</span>
-            <strong>{{ userStore.profile.quotaUsed }} / {{ userStore.profile.quotaTotal }}</strong>
-          </div>
-          <el-progress :percentage="userStore.profile.quotaUsed" :stroke-width="12" color="#0f766e" />
-          <p class="muted quota-tip">配额按生成任务数计算，包含分镜编辑与重试</p>
-        </div>
-      </section>
-
-      <section class="band">
-        <div class="band-title">
-          <div>
-            <h2>存储分布</h2>
-            <p class="sub">素材与成片占用情况</p>
-          </div>
-        </div>
-        <div ref="chartRef" class="chart" />
-      </section>
-    </div>
-
     <section class="band">
       <div class="band-title">
         <div>
-          <h2>模型接入配置</h2>
-          <p class="sub">配置文案分镜、文生图与 TTS 模型服务</p>
+          <h2>运行状态</h2>
+          <p class="sub">数据来自阶段三四后端；当前没有账号、角色和生成配额服务</p>
         </div>
-        <el-button type="primary" @click="saveConfig">保存配置</el-button>
+        <el-button :loading="loading" @click="refresh">刷新</el-button>
       </div>
-      <el-form label-position="top" class="config-form">
-        <el-form-item label="API 地址">
-          <el-input v-model="userStore.modelConfig.apiBase" placeholder="http://localhost:8000/v1" />
-        </el-form-item>
-        <el-form-item label="文案 / 分镜模型">
-          <el-input v-model="userStore.modelConfig.scriptModel" />
-        </el-form-item>
-        <el-form-item label="文生图模型">
-          <el-input v-model="userStore.modelConfig.imageModel" />
-        </el-form-item>
-        <el-form-item label="配音模型">
-          <el-input v-model="userStore.modelConfig.ttsModel" />
-        </el-form-item>
-      </el-form>
-    </section>
-
-    <section class="band">
-      <div class="band-title">
-        <div>
-          <h2>系统联调模式</h2>
-          <p class="sub">连接 Spring Boot 后端后，任务、分镜、素材、合成与下载走真实接口</p>
-        </div>
-      </div>
-      <div class="switch-list">
-        <div class="switch-row">
-          <div>
-            <strong>后端联调</strong>
-            <p class="muted">当前状态：{{ taskStore.backendReady ? '已连接 http://localhost:8080' : '演示模式（内置模拟数据）' }}</p>
-          </div>
-          <el-switch :model-value="userStore.backendMode" :loading="userStore.backendProbing" @change="toggleBackend" />
-        </div>
+      <el-alert v-if="error" :title="error" type="warning" show-icon :closable="false" />
+      <div class="status-grid">
+        <div><span class="muted">工作台 API</span><strong>{{ status?.status === 'ok' ? '已连接' : '不可用' }}</strong><small>{{ apiBase }}</small></div>
+        <div><span class="muted">阶段二文案服务</span><strong>{{ status ? (status.textEngineOnline ? '在线' : '离线') : '未知' }}</strong></div>
+        <div><span class="muted">FFmpeg</span><strong>{{ status ? (status.ffmpegAvailable ? '可用' : '不可用') : '未知' }}</strong></div>
+        <div><span class="muted">项目数</span><strong>{{ status?.projects ?? '—' }}</strong></div>
       </div>
     </section>
 
     <section class="band">
       <div class="band-title">
-        <div>
-          <h2>内容安全与版权</h2>
-          <p class="sub">生成链路的安全检测与溯源水印策略</p>
+        <div><h2>服务接入状态</h2><p class="sub">生成服务在后端配置；这里仅显示可用选项，不保存密钥</p></div>
+      </div>
+      <div class="provider-grid" v-if="options">
+        <div v-for="group in [
+          { title: '配音', items: options.voiceProviders, selected: options.defaultVoiceProvider },
+          { title: '视频', items: options.videoProviders, selected: options.defaultVideoProvider },
+          { title: '背景音乐', items: options.musicProviders, selected: options.defaultMusicProvider }
+        ]" :key="group.title" class="provider-group">
+          <h3>{{ group.title }}</h3>
+          <p class="muted">默认：{{ label(group.items, group.selected) }}</p>
+          <div v-for="item in group.items" :key="item.id" class="provider-row">
+            <span>{{ item.label }}</span>
+            <el-tag :type="item.available ? 'success' : 'info'" size="small">{{ item.available ? '可用' : '未接入' }}</el-tag>
+          </div>
         </div>
       </div>
-      <div class="switch-list">
-        <div class="switch-row">
-          <div>
-            <strong>违规文本过滤</strong>
-            <p class="muted">生成前检查文案、台词与用户输入</p>
-          </div>
-          <el-switch :model-value="userStore.safety.textFilter" @change="(v: string | number | boolean) => userStore.toggleSafety('textFilter', Boolean(v))" />
-        </div>
-        <div class="switch-row">
-          <div>
-            <strong>敏感画面检测</strong>
-            <p class="muted">对文生图结果与上传素材执行检测</p>
-          </div>
-          <el-switch :model-value="userStore.safety.imageDetect" @change="(v: string | number | boolean) => userStore.toggleSafety('imageDetect', Boolean(v))" />
-        </div>
-        <div class="switch-row">
-          <div>
-            <strong>隐形溯源水印</strong>
-            <p class="muted">成片与生成图片加入不可见版权水印</p>
-          </div>
-          <el-switch :model-value="userStore.safety.watermark" @change="(v: string | number | boolean) => userStore.toggleSafety('watermark', Boolean(v))" />
-        </div>
-        <div class="switch-row">
-          <div>
-            <strong>素材授权校验</strong>
-            <p class="muted">替换素材与上传素材先校验授权状态</p>
-          </div>
-          <el-switch :model-value="userStore.safety.licenseCheck" @change="(v: string | number | boolean) => userStore.toggleSafety('licenseCheck', Boolean(v))" />
-        </div>
+      <p v-else class="muted">服务选项暂不可读取</p>
+      <p class="muted note">配置入口：阶段三四后端的 application.yml 与项目根目录 .env；修改后重启后端。密钥不会返回给浏览器。</p>
+    </section>
+
+    <section class="band">
+      <div class="band-title"><div><h2>素材统计</h2><p class="sub">全库数量，包含内置图片与用户上传素材</p></div></div>
+      <div class="status-grid">
+        <div><span class="muted">图片</span><strong>{{ counts?.image ?? '—' }}</strong></div>
+        <div><span class="muted">音频</span><strong>{{ counts?.audio ?? '—' }}</strong></div>
+        <div><span class="muted">视频</span><strong>{{ counts?.video ?? '—' }}</strong></div>
+        <div><span class="muted">待审核 / 受限</span><strong>{{ counts ? counts.pending + ' / ' + counts.blocked : '—' }}</strong></div>
       </div>
     </section>
 
     <section class="band">
-      <div class="band-title">
-        <div>
-          <h2>操作日志</h2>
-          <p class="sub">最近系统操作与安全审计记录</p>
-        </div>
-      </div>
-      <el-table :data="userStore.logs">
-        <el-table-column prop="action" label="操作内容" min-width="240" />
-        <el-table-column prop="operator" label="操作人" width="140" />
-        <el-table-column prop="createdAt" label="时间" width="160" />
-      </el-table>
+      <div class="band-title"><div><h2>当前合规能力</h2><p class="sub">规则由后端执行；审核记录请在合规中心查看</p></div></div>
+      <p>文本与画面提示词：工作台生成入口会拦截命中高风险规则的内容。当前没有图像像素内容识别服务。</p>
+      <p>素材授权：新上传素材待审核，需登记真实凭证后才可标记授权。</p>
+      <p>溯源水印：支持 PNG 图片格式标记检测；视频文件当前只保存旁路水印信息，尚未嵌入不可见水印。</p>
     </section>
   </div>
 </template>
 
 <style scoped>
-.quota-head {
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-
-.quota-tip {
-  font-size: 12px;
-  margin-top: 10px;
-}
-
-.chart {
-  height: 220px;
-}
-
-.config-form {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 16px;
-}
-
-.switch-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.switch-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 14px 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.switch-row:last-child {
-  border-bottom: none;
-}
-
-.switch-row p {
-  font-size: 12px;
-  margin: 4px 0 0;
-}
-
-@media (max-width: 720px) {
-  .config-form {
-    grid-template-columns: 1fr;
-  }
-}
+.status-grid, .provider-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.status-grid > div, .provider-group { border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+.status-grid > div { display: flex; flex-direction: column; gap: 6px; }
+.status-grid strong { font-size: 20px; }
+.status-grid small { color: #6b7a80; }
+.provider-group h3 { margin: 0 0 8px; }
+.provider-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.provider-row:last-child { border-bottom: 0; }
+.note { margin-top: 14px; }
 </style>

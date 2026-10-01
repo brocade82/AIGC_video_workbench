@@ -38,7 +38,8 @@ public class CopyrightWatermarkService {
 
         int regionX = Math.max(0, target.getWidth() - REGION_WIDTH);
         int regionY = Math.max(0, target.getHeight() - REGION_HEIGHT);
-        int capacity = REGION_WIDTH * REGION_HEIGHT * 3;
+        // 每个像素只写入蓝色通道的最低位。
+        int capacity = (target.getWidth() - regionX) * (target.getHeight() - regionY);
         int neededBits = data.length * 8;
         if (neededBits > capacity) {
             throw new IllegalArgumentException("水印负载过长");
@@ -78,8 +79,8 @@ public class CopyrightWatermarkService {
 
         int regionX = Math.max(0, source.getWidth() - REGION_WIDTH);
         int regionY = Math.max(0, source.getHeight() - REGION_HEIGHT);
-        int bitCount = Math.min(REGION_WIDTH * REGION_HEIGHT * 3, 1024 * 8);
-        byte[] data = new byte[bitCount / 8];
+        int bitCount = (source.getWidth() - regionX) * (source.getHeight() - regionY);
+        byte[] data = new byte[(bitCount + 7) / 8];
         int bitIndex = 0;
         for (int y = regionY; y < source.getHeight() && bitIndex < bitCount; y++) {
             for (int x = regionX; x < source.getWidth() && bitIndex < bitCount; x++) {

@@ -30,6 +30,17 @@ public class RagAssetLibraryService {
     }
 
     public List<Map<String, Object>> list(String category, String scenic, String query, int limit) {
+        List<Map<String, Object>> result = scan(category, scenic, query);
+        int max = Math.max(1, Math.min(limit <= 0 ? 200 : limit, 500));
+        return result.size() > max ? result.subList(0, max) : result;
+    }
+
+    /** 素材库统计和分页需要完整列表，不能使用分镜选择接口的 500 条上限。 */
+    public List<Map<String, Object>> listAll() {
+        return scan(null, null, null);
+    }
+
+    private List<Map<String, Object>> scan(String category, String scenic, String query) {
         List<Map<String, Object>> result = new ArrayList<>();
         if (!Files.isDirectory(assetRoot)) {
             return result;
@@ -38,7 +49,6 @@ public class RagAssetLibraryService {
         try (Stream<Path> stream = Files.walk(assetRoot)) {
             stream.filter(Files::isRegularFile)
                     .filter(p -> isImage(p))
-                    .limit(5000)
                     .forEach(p -> {
                         Path rel = assetRoot.relativize(p);
                         String[] parts = new String[0];
@@ -70,8 +80,7 @@ public class RagAssetLibraryService {
         } catch (IOException e) {
             log.warn("扫描 RAG 素材失败: {}", e.getMessage());
         }
-        int max = Math.max(1, Math.min(limit <= 0 ? 200 : limit, 500));
-        return result.size() > max ? result.subList(0, max) : result;
+        return result;
     }
 
     public String sampleUrl(String scenic) {

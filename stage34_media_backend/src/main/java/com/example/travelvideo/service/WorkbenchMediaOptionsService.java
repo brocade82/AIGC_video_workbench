@@ -1,44 +1,78 @@
 package com.example.travelvideo.service;
 
 import com.example.travelvideo.config.MiniMaxAIConfigProperties;
+import com.example.travelvideo.config.ComfyUiConfigProperties;
+import com.example.travelvideo.config.XfyunTtsConfigProperties;
 import com.example.travelvideo.entity.Project;
+import com.example.travelvideo.provider.WorkbenchMusicProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.Map;
+import java.util.ArrayList;
 
 /** 首次创建项目时选择媒体服务；新服务接入时在这里注册选项。 */
 @Service
 public class WorkbenchMediaOptionsService {
     public static final String EDGE = "edge";
+    public static final String XFYUN = "xfyun";
     public static final String MINIMAX = "minimax";
     public static final String LOCAL = "local";
+    public static final String COMFYUI_CLOUD = "comfyui-cloud";
+    public static final String COMFYUI_CLOUD_NEW = "comfyui-cloud-new";
     public static final String FUTURE_VOICE = "future-voice";
     public static final String FUTURE_VIDEO = "future-video";
+    public static final String NO_MUSIC = "none";
+    public static final String FUTURE_MUSIC = "future-music";
 
     private final MiniMaxAIConfigProperties minimax;
+    private final ComfyUiConfigProperties comfyui;
+    private final XfyunTtsConfigProperties xfyun;
     private final String mediaMode;
+    private final List<WorkbenchMusicProvider> musicProviders;
 
     public WorkbenchMediaOptionsService(
             MiniMaxAIConfigProperties minimax,
-            @Value("${workbench.media-mode:api}") String mediaMode) {
+            ComfyUiConfigProperties comfyui,
+            XfyunTtsConfigProperties xfyun,
+            @Value("${workbench.media-mode:api}") String mediaMode,
+            List<WorkbenchMusicProvider> musicProviders) {
         this.minimax = minimax;
+        this.comfyui = comfyui;
+        this.xfyun = xfyun;
         this.mediaMode = mediaMode;
+        this.musicProviders = List.copyOf(musicProviders);
     }
 
     public Map<String, Object> options() {
+        List<Map<String, Object>> musicOptions = new ArrayList<>();
+        musicOptions.add(option(NO_MUSIC, "无额外背景音乐", true,
+                "不生成平台音乐；原视频有声音时合成保留原声"));
+        for (WorkbenchMusicProvider provider : musicProviders) {
+            musicOptions.add(option(provider.id(), provider.label(), provider.isConfigured(),
+                    provider.isConfigured() ? "已配置" : "尚未配置平台密钥"));
+        }
+        if (musicProviders.isEmpty()) {
+            musicOptions.add(option(FUTURE_MUSIC, "平台音乐 API", false, "尚未接入具体平台"));
+        }
         return Map.of(
                 "voiceProviders", List.of(
                         option(EDGE, "Edge TTS", true, "当前工作台配音服务"),
-                        option(FUTURE_VOICE, "新配音 API", false, "尚未接入")),
+                        option(XFYUN, "科大讯飞语音合成", xfyun.isConfigured(),
+                                xfyun.isConfigured() ? "已配置" : "尚未配置讯飞 APPID、APIKey、APISecret")),
                 "videoProviders", List.of(
-                        option(LOCAL, "本地图像合成", true, "以素材图片合成视频"),
-                        option(MINIMAX, "MiniMax 图生视频", minimaxConfigured(),
+                        option(LOCAL, "图片合成（无模型）", true, "直接用素材图片合成视频，不调用图生视频模型"),
+                        option(MINIMAX, "MiniMax 网页 API（图生视频）", minimaxConfigured(),
                                 minimaxConfigured() ? "已配置" : "未配置 MiniMax API Key"),
-                        option(FUTURE_VIDEO, "新视频 API", false, "尚未接入")),
+                        option(COMFYUI_CLOUD, "自部署模型（旧 ComfyUI 实例）", cloudComfyConfigured(),
+                                cloudComfyConfigured() ? "已配置旧实例地址" : "未配置 COMFYUI_CLOUD_BASE_URL"),
+                        option(COMFYUI_CLOUD_NEW, "自部署模型（新 ComfyUI 实例）", newCloudComfyConfigured(),
+                                newCloudComfyConfigured() ? "已配置新实例地址" : "未配置 COMFYUI_NEW_CLOUD_BASE_URL")),
+                "musicProviders", musicOptions,
                 "defaultVoiceProvider", EDGE,
-                "defaultVideoProvider", defaultVideoProvider());
+                "defaultVideoProvider", defaultVideoProvider(),
+                "defaultMusicProvider", NO_MUSIC);
     }
 
     public String voiceForProject(Project project) {
@@ -49,9 +83,44 @@ public class WorkbenchMediaOptionsService {
         return validateVideo(project.getVideoProvider());
     }
 
+    public String musicForProject(Project project) {
+        String saved = project.getMusicProvider();
+        if (saved == null || saved.isBlank()) return NO_MUSIC;
+        if (FUTURE_MUSIC.equals(saved.trim())) {
+            throw new IllegalArgumentException("平台音乐 API 尚未接入，当前不可选择");
+        }
+        // 已生成音轨的重试可以复用本地文件；只有需要重新生成时才检查平台配置。
+        return saved.trim();
+    }
+
+    public String validateMusic(String value) {
+        String selected = value == null || value.isBlank() ? NO_MUSIC : value.trim();
+        if (NO_MUSIC.equals(selected)) return NO_MUSIC;
+        if (FUTURE_MUSIC.equals(selected)) {
+            throw new IllegalArgumentException("平台音乐 API 尚未接入，当前不可选择");
+        }
+        return musicProvider(selected).id();
+    }
+
+    public WorkbenchMusicProvider musicProvider(String id) {
+        WorkbenchMusicProvider provider = musicProviders.stream()
+                .filter(item -> item.id().equals(id)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("不支持的背景音乐服务: " + id));
+        if (!provider.isConfigured()) {
+            throw new IllegalArgumentException("背景音乐服务尚未配置: " + provider.label());
+        }
+        return provider;
+    }
+
     public String validateVoice(String value) {
         String selected = value == null || value.isBlank() ? EDGE : value.trim();
         if (EDGE.equals(selected)) return EDGE;
+        if (XFYUN.equals(selected)) {
+            if (!xfyun.isConfigured()) {
+                throw new IllegalArgumentException("讯飞语音合成未配置，当前不可选择");
+            }
+            return XFYUN;
+        }
         if (FUTURE_VOICE.equals(selected)) {
             throw new IllegalArgumentException("新配音 API 尚未接入，当前不可选择");
         }
@@ -67,6 +136,14 @@ public class WorkbenchMediaOptionsService {
             }
             return MINIMAX;
         }
+        if (COMFYUI_CLOUD.equals(selected)) {
+            if (!cloudComfyConfigured()) throw new IllegalArgumentException("云端 ComfyUI 地址未配置");
+            return COMFYUI_CLOUD;
+        }
+        if (COMFYUI_CLOUD_NEW.equals(selected)) {
+            if (!newCloudComfyConfigured()) throw new IllegalArgumentException("新实例 ComfyUI 地址未配置");
+            return COMFYUI_CLOUD_NEW;
+        }
         if (FUTURE_VIDEO.equals(selected)) {
             throw new IllegalArgumentException("新视频 API 尚未接入，当前不可选择");
         }
@@ -80,6 +157,19 @@ public class WorkbenchMediaOptionsService {
 
     private boolean minimaxConfigured() {
         return minimax.getApiKey() != null && !minimax.getApiKey().isBlank();
+    }
+
+    public boolean isGeneratedVideo(String provider) {
+        return MINIMAX.equals(provider) || COMFYUI_CLOUD.equals(provider)
+                || COMFYUI_CLOUD_NEW.equals(provider);
+    }
+
+    private boolean cloudComfyConfigured() {
+        return comfyui.getCloudBaseUrl() != null && !comfyui.getCloudBaseUrl().isBlank();
+    }
+
+    private boolean newCloudComfyConfigured() {
+        return comfyui.getNewCloudBaseUrl() != null && !comfyui.getNewCloudBaseUrl().isBlank();
     }
 
     private Map<String, Object> option(String id, String label, boolean available, String description) {

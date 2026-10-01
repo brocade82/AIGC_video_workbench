@@ -51,6 +51,24 @@ minimax:
       poll-interval-ms: 10000
       max-wait-ms: 1200000
 
+# 云端自部署 ComfyUI 使用 MiniMax H3 图生视频 API 工作流
+comfyui:
+  cloud-base-url: ${COMFYUI_CLOUD_BASE_URL:}
+  cloud-api-key: ${COMFYUI_CLOUD_API_KEY:}
+  workflow: ${COMFYUI_WORKFLOW:classpath:comfyui/minimax_h3_i2v_api.json}
+  width: ${COMFYUI_VIDEO_WIDTH:864}
+  height: ${COMFYUI_VIDEO_HEIGHT:480}
+  new-cloud-base-url: ${COMFYUI_NEW_CLOUD_BASE_URL:}
+  new-cloud-api-key: ${COMFYUI_NEW_CLOUD_API_KEY:}
+  new-workflow: ${COMFYUI_NEW_WORKFLOW:classpath:comfyui/minimax_h3_i2v_api_new.json}
+  new-width: ${COMFYUI_NEW_VIDEO_WIDTH:864}
+  new-height: ${COMFYUI_NEW_VIDEO_HEIGHT:480}
+  new-gpu-count: ${COMFYUI_NEW_GPU_COUNT:8}
+  new-gpu-devices: ${COMFYUI_NEW_GPU_DEVICES:auto}
+  request-timeout-ms: ${COMFYUI_REQUEST_TIMEOUT_MS:120000}
+  poll-interval-ms: ${COMFYUI_POLL_INTERVAL_MS:5000}
+  max-wait-ms: ${COMFYUI_MAX_WAIT_MS:1800000}
+
 # MusicGen 配置：旧版整片生成流程仍使用
 # 使用 Facebook MusicGen 开源模型本地生成 AI 背景音乐
 # 首次运行会自动下载模型（约 1.2GB），请确保网络连接
@@ -79,19 +97,43 @@ file:
     base-dir: ./data
 
 # 工作台运行模式
-# demo = Stage2 文案 + 本地/RAG 图片 + Edge TTS
-# api = 本地 RAG/已选图片 + MiniMax H3 首帧生视频 + Edge TTS
+# demo = Stage2 文案 + 本地/RAG 图片 + 项目所选配音服务
+# api = 本地 RAG/已选图片 + 所选 MiniMax API/云端 ComfyUI 图生视频 + 项目所选配音服务
 workbench:
   media-mode: api
   script-fallback: false
+  audio:
+    # 未选择独立背景音乐时，保留图生视频返回的原声并与旁白混合。
+    preserve-source-when-no-music: ${WORKBENCH_PRESERVE_SOURCE_AUDIO:true}
+  # 审核素材的服务端令牌；不配置时禁止修改授权状态。
+  review-token: ${WORKBENCH_REVIEW_TOKEN:}
+  # 背景音乐平台待定；适配器实现后从后端环境变量读取，不向前端返回密钥。
+  music-api:
+    base-url: ${MUSIC_API_BASE_URL:}
+    api-key: ${MUSIC_API_KEY:}
+    model: ${MUSIC_API_MODEL:}
+    timeout-ms: ${MUSIC_API_TIMEOUT_MS:120000}
+    poll-interval-ms: ${MUSIC_API_POLL_INTERVAL_MS:5000}
+    max-wait-ms: ${MUSIC_API_MAX_WAIT_MS:600000}
 
-# 新供应商接入位置：实现适配器后，在 WorkbenchMediaOptionsService 注册选项，
+# 新视频供应商接入位置：实现适配器后，在 WorkbenchMediaOptionsService 注册选项，
 # 并在对应媒体生成服务及 WorkbenchController 的入口分派。密钥只存后端环境变量。
-# workbench.future-voice.base-url: ${FUTURE_VOICE_API_BASE_URL:}
-# workbench.future-voice.api-key: ${FUTURE_VOICE_API_KEY:}
 # workbench.future-video.base-url: ${FUTURE_VIDEO_API_BASE_URL:}
 # workbench.future-video.api-key: ${FUTURE_VIDEO_API_KEY:}
+# 背景音乐平台接入后，在 provider.WorkbenchMusicProvider 中实现该平台协议。
+# 其 id/label/isConfigured 会自动进入工作台服务选项；当前不会发起音乐 API 请求。
 
 free-tts:
   python-path: ${FREE_TTS_PYTHON:../stage2_text_engine/.venv/Scripts/python.exe}
   script-path: scripts/edge_tts_generate.py
+
+# 科大讯飞在线语音合成（流式版）；默认基础发音人小燕，具体授权以讯飞控制台为准。
+# APPID/APIKey/APISecret 留空时，前端无法选择讯飞配音。
+xfyun:
+  tts:
+    endpoint: ${XFYUN_TTS_ENDPOINT:wss://tts-api.xfyun.cn/v2/tts}
+    app-id: ${XFYUN_TTS_APP_ID:}
+    api-key: ${XFYUN_TTS_API_KEY:}
+    api-secret: ${XFYUN_TTS_API_SECRET:}
+    voice: ${XFYUN_TTS_VOICE:xiaoyan}
+    timeout-ms: ${XFYUN_TTS_TIMEOUT_MS:60000}

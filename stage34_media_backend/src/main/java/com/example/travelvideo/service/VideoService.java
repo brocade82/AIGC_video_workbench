@@ -8,6 +8,7 @@ import com.example.travelvideo.repository.ProjectRepository;
 import com.example.travelvideo.repository.StoryboardRepository;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
@@ -30,9 +31,11 @@ import java.util.Locale;
 @Slf4j
 public class VideoService {
 
-    /** 配音速度边界，避免过快或过慢导致明显机械感。 */
-    private static final double MIN_VOICE_TEMPO = 0.85;
+    /** 旁白短于镜头时保持原速，不能为了填满画面而放慢配音。 */
     private static final double MAX_VOICE_TEMPO = 1.35;
+
+    @Value("${workbench.audio.preserve-source-when-no-music:true}")
+    private boolean preserveSourceWhenNoMusic = true;
 
     private final StoryboardRepository storyboardRepository;
     private final JobRepository jobRepository;
@@ -99,9 +102,23 @@ public class VideoService {
             Project project = projectRepository.findById(projectId)
                     .orElseThrow(() -> new RuntimeException("项目不存在: " + projectId));
 
+            for (int i = 1; i < scenes.size(); i++) {
+                String previous = scenes.get(i - 1).getNarration();
+                String current = scenes.get(i).getNarration();
+                if (previous != null && !previous.isBlank() && previous.trim().equals(current == null ? "" : current.trim())) {
+                    log.warn("项目 {} 连续分镜 {}、{} 的旁白相同，请检查文案",
+                            projectId, scenes.get(i - 1).getSceneNo(), scenes.get(i).getSceneNo());
+                }
+            }
+
+            // 项目级音轨只验证一次；旧项目继续使用各分镜已有的音乐路径。
+            boolean legacyMusic = project.getMusicProvider() == null || project.getMusicProvider().isBlank();
+            if (!legacyMusic && !WorkbenchMediaOptionsService.NO_MUSIC.equals(project.getMusicProvider())) {
+                validateMusicFile(project.getMusicPath(), "项目");
+            }
             // 验证所有输入素材
             for (Storyboard scene : scenes) {
-                validateSceneAssets(scene);
+                validateSceneAssets(scene, legacyMusic);
             }
 
             // 先允许 FFmpeg 在自然范围内加速配音；仍放不下时再延长镜头，
@@ -109,6 +126,9 @@ public class VideoService {
             List<Integer> renderDurations = new ArrayList<>();
             List<Double> voiceDurations = new ArrayList<>();
             List<Double> sourceVideoDurations = new ArrayList<>();
+            List<Boolean> sourceVideoHasAudio = new ArrayList<>();
+            boolean preserveSourceAudio = preserveSourceWhenNoMusic
+                    && selectTimelineMusic(project, scenes) == null;
             int extendedSceneCount = 0;
             for (Storyboard scene : scenes) {
                 String sourceVideoPath = scene.getVideoPath();
@@ -119,8 +139,10 @@ public class VideoService {
                         throw new IOException("场景 " + scene.getSceneNo() + " API 文件不包含视频流");
                     }
                     sourceVideoDurations.add(videoInfo.durationSeconds());
+                    sourceVideoHasAudio.add(videoInfo.hasAudio());
                 } else {
                     sourceVideoDurations.add(0.0);
+                    sourceVideoHasAudio.add(false);
                 }
                 FfmpegMediaProbeService.MediaInfo voiceInfo = mediaProbeService.probe(
                         ffmpeg, Path.of(scene.getVoicePath()));
@@ -169,7 +191,9 @@ public class VideoService {
                         ffmpeg,
                         renderDurations.get(i),
                         voiceDurations.get(i),
-                        sourceVideoDurations.get(i));
+                        sourceVideoDurations.get(i),
+                        preserveSourceAudio && sourceVideoHasAudio.get(i)
+                                && sourceVideoDurations.get(i) > 0.04);
                 clips.add(clip);
 
                 int progress = (int) ((i + 1) * 90.0 / scenes.size());
@@ -187,7 +211,7 @@ public class VideoService {
             job.setMessage("镜头转场与音频衔接处理中");
             jobRepository.save(job);
             double expectedFinalDuration = composeTimeline(
-                    scenes, clips, renderDurations, stagingOutput.toString(), ffmpeg);
+                    project, scenes, clips, renderDurations, stagingOutput.toString(), ffmpeg);
 
             // 临时成片全部验证通过后才替换正式文件，失败时保留上一版 final.mp4。
             validateOutputVideo(stagingOutput.toString(), ffmpeg, expectedFinalDuration);
@@ -243,7 +267,7 @@ public class VideoService {
     /**
      * 验证单个分镜的所有素材文件
      */
-    private void validateSceneAssets(Storyboard scene) throws IOException {
+    private void validateSceneAssets(Storyboard scene, boolean legacyMusic) throws IOException {
         // 验证图片
         String imagePath = scene.getImagePath();
         if (imagePath == null || imagePath.trim().isEmpty()) {
@@ -288,16 +312,17 @@ public class VideoService {
             throw new IOException("场景 " + scene.getSceneNo() + " 配音文件过小，可能损坏: " + voicePath);
         }
 
-        // 验证背景音乐（仅对第一个分镜检查即可）
-        String musicPath = scene.getMusicPath();
-        if (musicPath != null && !musicPath.trim().isEmpty()) {
-            Path music = Path.of(musicPath);
-            if (!Files.exists(music)) {
-                throw new IOException("场景 " + scene.getSceneNo() + " 背景音乐文件不存在: " + musicPath);
-            }
-            if (Files.size(music) == 0) {
-                throw new IOException("场景 " + scene.getSceneNo() + " 背景音乐文件为空: " + musicPath);
-            }
+        if (legacyMusic && scene.getMusicPath() != null && !scene.getMusicPath().isBlank()) {
+            validateMusicFile(scene.getMusicPath(), "场景 " + scene.getSceneNo());
+        }
+    }
+
+    private void validateMusicFile(String musicPath, String owner) throws IOException {
+        if (musicPath == null || musicPath.isBlank() || !Files.isRegularFile(Path.of(musicPath))) {
+            throw new IOException(owner + " 背景音乐文件不存在: " + musicPath);
+        }
+        if (Files.size(Path.of(musicPath)) < 1024) {
+            throw new IOException(owner + " 背景音乐文件过小: " + musicPath);
         }
     }
 
@@ -336,13 +361,14 @@ public class VideoService {
      * 生成单个场景视频片段。
      * 优先使用 API 图生视频结果，旧项目没有 videoPath 时使用静态图片。
      */
-    private void createSceneVideo(
+    void createSceneVideo(
             Storyboard scene,
             String outputPath,
             String ffmpeg,
             int renderDuration,
             double voiceDuration,
-            double sourceVideoDuration
+            double sourceVideoDuration,
+            boolean preserveSourceAudio
     ) throws Exception {
         String image = scene.getImagePath();
         String apiVideo = scene.getVideoPath();
@@ -372,7 +398,7 @@ public class VideoService {
         command.add("-i");
         command.add(voice);
 
-        // 单个分镜只保留配音。背景音乐在最终时间线上统一铺设，避免每次转场都从头重播。
+        // 独立背景音乐仍在最终时间线上铺设；没有独立音乐时保留源视频声音。
         List<String> filterComplex = new ArrayList<>();
         String tempoFilter = Math.abs(voiceTempo - 1.0) > 0.001
                 ? "atempo=" + formatSeconds(voiceTempo) + ","
@@ -383,8 +409,31 @@ public class VideoService {
                         + tempoFilter
                         + "loudnorm=I=-18.0:TP=-2.0:LRA=7,aresample=48000,"
                         + "apad,atrim=0:" + renderDuration
-                        + ",asetpts=PTS-STARTPTS[a]"
+                        + ",asetpts=PTS-STARTPTS[" + (preserveSourceAudio ? "voice" : "a") + "]"
         );
+        if (preserveSourceAudio) {
+            double audioEnd = Math.min(sourceVideoDuration, renderDuration);
+            String sourceAudioFilter = "[0:a]aresample=48000:async=1:first_pts=0,"
+                    + "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                    + "volume=0.18,atrim=0:" + formatSeconds(audioEnd)
+                    + ",asetpts=PTS-STARTPTS";
+            if (sourceVideoDuration + 0.04 < renderDuration) {
+                double fadeDuration = Math.min(0.35, audioEnd / 4.0);
+                sourceAudioFilter += ",afade=t=out:st=" + formatSeconds(audioEnd - fadeDuration)
+                        + ":d=" + formatSeconds(fadeDuration);
+            }
+            sourceAudioFilter += ",apad,atrim=0:" + renderDuration + "[sourceAudio]";
+            filterComplex.add(sourceAudioFilter);
+            filterComplex.add("[voice]asplit=2[voiceMix][voiceKey]");
+            filterComplex.add("[sourceAudio][voiceKey]sidechaincompress="
+                    + "threshold=0.020:ratio=8:attack=20:release=350[duckedSource]");
+            filterComplex.add("[voiceMix][duckedSource]amix=inputs=2:duration=first:normalize=0,"
+                    + "alimiter=limit=0.90:level=false[a]");
+            if (sourceVideoDuration + 0.04 < renderDuration) {
+                log.warn("场景 {} 原视频声音仅覆盖约 {}s，短于 {}s 镜头，尾部将淡出",
+                        scene.getSceneNo(), formatSeconds(sourceVideoDuration), renderDuration);
+            }
+        }
 
         // 视频滤镜：缩放 + 按真实配音时长生成的 ASS 分段字幕。
         String subtitleText = scene.getSubtitle();
@@ -503,7 +552,8 @@ public class VideoService {
      * 将分镜放入统一时间线，用 xfade/acrossfade 完成画面和声音的衔接。
      * 每次转场都会形成时间重叠，因此最终时长为分镜总时长减去转场总时长。
      */
-    private double composeTimeline(
+    double composeTimeline(
+            Project project,
             List<Storyboard> scenes,
             List<String> clips,
             List<Integer> sceneDurations,
@@ -529,7 +579,7 @@ public class VideoService {
                     sceneDurations.get(i)));
         }
         double expectedDuration = transitionPlanner.timelineDuration(sceneDurations, transitions);
-        String timelineMusic = selectTimelineMusic(scenes);
+        String timelineMusic = selectTimelineMusic(project, scenes);
 
         List<String> command = new ArrayList<>();
         command.add(ffmpeg);
@@ -634,7 +684,14 @@ public class VideoService {
      * 当前素材生成链会把同一个 BGM 路径写入各分镜。最终合成只选第一条有效路径，
      * 若发现多个不同路径则记录告警，避免在镜头边界突然切歌。
      */
-    private String selectTimelineMusic(List<Storyboard> scenes) {
+    private String selectTimelineMusic(Project project, List<Storyboard> scenes) {
+        if (WorkbenchMediaOptionsService.NO_MUSIC.equals(project.getMusicProvider())) return null;
+        if (project.getMusicProvider() != null && !project.getMusicProvider().isBlank()) {
+            if (project.getMusicPath() == null || project.getMusicPath().isBlank()) {
+                throw new IllegalStateException("项目背景音乐尚未生成");
+            }
+            return Path.of(project.getMusicPath()).toAbsolutePath().normalize().toString();
+        }
         String selected = null;
         for (Storyboard scene : scenes) {
             String musicPath = scene.getMusicPath();
@@ -656,11 +713,11 @@ public class VideoService {
         return String.format(Locale.ROOT, "%.3f", seconds);
     }
 
-    private double voiceTempoFor(double voiceDuration, double renderDuration) {
+    double voiceTempoFor(double voiceDuration, double renderDuration) {
         if (voiceDuration <= 0 || renderDuration <= 0) {
             return 1.0;
         }
-        return Math.max(MIN_VOICE_TEMPO,
+        return Math.max(1.0,
                 Math.min(MAX_VOICE_TEMPO, voiceDuration / renderDuration));
     }
 

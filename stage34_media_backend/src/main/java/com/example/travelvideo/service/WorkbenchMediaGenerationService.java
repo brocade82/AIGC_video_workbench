@@ -4,7 +4,6 @@ import com.example.travelvideo.entity.ComplianceRecord;
 import com.example.travelvideo.entity.Job;
 import com.example.travelvideo.entity.Project;
 import com.example.travelvideo.entity.Storyboard;
-import com.example.travelvideo.provider.EdgeTtsAudioProvider;
 import com.example.travelvideo.repository.ComplianceRecordRepository;
 import com.example.travelvideo.repository.JobRepository;
 import com.example.travelvideo.repository.ProjectRepository;
@@ -40,8 +39,10 @@ public class WorkbenchMediaGenerationService {
     private final DemoMediaProvider demoMediaProvider;
     private final CopyrightWatermarkService watermarkService;
     private final RagAssetLibraryService ragAssetLibraryService;
+    private final AssetCatalogService assetCatalogService;
     private final VideoService videoService;
-    private final EdgeTtsAudioProvider edgeTtsAudioProvider;
+    private final WorkbenchVoiceService voiceService;
+    private final WorkbenchMusicService musicService;
 
     public WorkbenchMediaGenerationService(
             ProjectRepository projectRepository,
@@ -51,8 +52,10 @@ public class WorkbenchMediaGenerationService {
             DemoMediaProvider demoMediaProvider,
             CopyrightWatermarkService watermarkService,
             RagAssetLibraryService ragAssetLibraryService,
+            AssetCatalogService assetCatalogService,
             VideoService videoService,
-            EdgeTtsAudioProvider edgeTtsAudioProvider) {
+            WorkbenchVoiceService voiceService,
+            WorkbenchMusicService musicService) {
         this.projectRepository = projectRepository;
         this.storyboardRepository = storyboardRepository;
         this.jobRepository = jobRepository;
@@ -60,8 +63,10 @@ public class WorkbenchMediaGenerationService {
         this.demoMediaProvider = demoMediaProvider;
         this.watermarkService = watermarkService;
         this.ragAssetLibraryService = ragAssetLibraryService;
+        this.assetCatalogService = assetCatalogService;
         this.videoService = videoService;
-        this.edgeTtsAudioProvider = edgeTtsAudioProvider;
+        this.voiceService = voiceService;
+        this.musicService = musicService;
     }
 
     @Async
@@ -71,10 +76,12 @@ public class WorkbenchMediaGenerationService {
         try {
             job.setStatus("RUNNING");
             job.setProgress(3);
-            job.setMessage("开始生成素材：RAG 实拍图 + Edge 神经配音（不含本地演示音乐）");
+            job.setMessage("开始生成素材：本地图片与配音");
             jobRepository.save(job);
 
             Project project = projectRepository.findById(projectId).orElseThrow();
+            job.setMessage("开始生成素材：本地图片 + " + voiceService.label(project));
+            jobRepository.save(job);
             List<Storyboard> scenes = storyboardRepository.findByProjectIdOrderBySceneNo(projectId);
             if (scenes.isEmpty()) {
                 throw new IllegalArgumentException("项目还没有分镜");
@@ -101,24 +108,27 @@ public class WorkbenchMediaGenerationService {
                 }
                 applyWatermark(imagePath.toFile(), project, scene.getSceneNo());
 
-                String narration = scene.getNarration() == null ? "" : scene.getNarration();
+                String narration = scene.getNarration() == null || scene.getNarration().isBlank()
+                        ? project.getTitle() : scene.getNarration();
                 String emotion = scene.getEmotion() == null ? "温暖" : scene.getEmotion();
                 Path existingVoice = usableMediaPath(scene.getVoicePath());
+                Path expectedVoice = voiceService.generatedPath(project, base, scene.getSceneNo());
+                if (voiceService.isOtherGeneratedVoice(existingVoice, expectedVoice, scene.getSceneNo())) {
+                    existingVoice = null;
+                }
                 Path voicePath;
                 if (existingVoice != null) {
                     voicePath = existingVoice;
                     log.info("保留分镜 {} 已替换配音: {}", scene.getSceneNo(), voicePath);
                 } else {
-                    voicePath = base.resolve("scene_" + scene.getSceneNo() + "_voice.wav");
-                    edgeTtsAudioProvider.generateVoice(
-                            narration, emotion, voicePath.toString(),
+                    voicePath = expectedVoice;
+                    voiceService.generateVoice(project, narration, emotion, voicePath.toString(),
                             scene.getDuration() == null ? null : scene.getDuration().doubleValue());
                 }
 
                 scene.setImagePath(imagePath.toString());
                 scene.setVideoPath(null);
                 scene.setVoicePath(voicePath.toString());
-                scene.setMusicPath(null);
                 storyboardRepository.save(scene);
 
                 done++;
@@ -127,6 +137,9 @@ public class WorkbenchMediaGenerationService {
                 jobRepository.save(job);
             }
 
+            job.setMessage("准备项目背景音乐");
+            jobRepository.save(job);
+            musicService.prepare(project, scenes, base);
             project.setStatus("MEDIA_READY");
             project.setUpdatedAt(LocalDateTime.now());
             projectRepository.save(project);
@@ -209,6 +222,7 @@ public class WorkbenchMediaGenerationService {
             g.drawImage(original, x, y, w, h, null);
             g.dispose();
             ImageIO.write(cover, "png", target.toFile());
+            assetCatalogService.markRagUsed(relative);
             return true;
         } catch (Exception e) {
             log.warn("RAG 实拍图读取失败，使用本地演示画面: {}", e.getMessage());

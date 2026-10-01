@@ -69,7 +69,7 @@ public class WorkbenchComplianceController {
         saveRecord("WATERMARK", null, null,
                 String.valueOf(result.getOrDefault("payload", "")),
                 String.valueOf(result.getOrDefault("digest", "")),
-                Boolean.TRUE.equals(result.get("valid")) ? "水印验证通过" : "水印验证未通过");
+                Boolean.TRUE.equals(result.get("valid")) ? "检测到水印格式（不证明权属）" : "未检测到水印格式");
         return result;
     }
 
@@ -91,7 +91,7 @@ public class WorkbenchComplianceController {
         Map<String, Object> result = new HashMap<>();
         result.put("findings", findings);
         result.put("safe", findings.isEmpty());
-        saveRecord("SAFETY", null, null, text.length() > 120 ? text.substring(0, 120) : text,
+        saveRecord("SAFETY", null, null, "",
                 "", "文本安全检测：" + findings.size() + " 项提示");
         return result;
     }
@@ -103,7 +103,17 @@ public class WorkbenchComplianceController {
         Map<String, Object> result = new HashMap<>();
         result.put("findings", findings);
         result.put("safe", findings.isEmpty());
+        saveRecord("SAFETY", null, null, "", "", "画面提示词检测：" + findings.size() + " 项提示");
         return result;
+    }
+
+    @GetMapping("/summary")
+    public Map<String, Long> summary() {
+        return Map.of(
+                "watermarkRecords", recordRepository.countByRecordType("WATERMARK"),
+                "safetyChecks", recordRepository.countByRecordType("SAFETY"),
+                "licenseChecks", recordRepository.countByRecordType("LICENSE"),
+                "auditRecords", recordRepository.countByRecordType("AUDIT"));
     }
 
     @GetMapping("/records")

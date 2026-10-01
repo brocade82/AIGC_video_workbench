@@ -15,13 +15,17 @@ export interface MediaProviderOption {
 export interface MediaOptions {
   voiceProviders: MediaProviderOption[]
   videoProviders: MediaProviderOption[]
+  musicProviders: MediaProviderOption[]
   defaultVoiceProvider: string
   defaultVideoProvider: string
+  defaultMusicProvider: string
 }
 
 export interface GenerateParams {
   voiceProvider?: string
   videoProvider?: string
+  musicProvider?: string
+  musicPrompt?: string
   city: string
   scenic: string
   theme: string
@@ -86,6 +90,7 @@ export interface GenerateTask {
 }
 
 export interface AssetItem {
+  reviewed?: boolean
   id: string
   name: string
   type: AssetType
@@ -94,6 +99,11 @@ export interface AssetItem {
   licenseMeta: ShotLicense
   uploadedAt: string
   url?: string
+  sourceType?: 'upload' | 'rag'
+  lastUsedAt?: string
+  recentAt?: string
+  recentReason?: 'uploaded' | 'used'
+  available?: boolean
   sceneKey?: string
   watermark?: WatermarkInfo
   usedBy?: string[]

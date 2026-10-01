@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CircleCheck, Delete, Microphone, Picture, UploadFilled, VideoCamera, Warning } from '@element-plus/icons-vue'
+import { CircleCheck, Delete, Microphone, Picture, UploadFilled, VideoCamera } from '@element-plus/icons-vue'
 import { useAssetStore } from '@/stores/assets'
-import SceneThumb from '@/components/SceneThumb.vue'
 import StatCard from '@/components/StatCard.vue'
 import type { AssetItem, AssetType, LicenseStatus } from '@/types'
 
@@ -11,20 +10,37 @@ const assetStore = useAssetStore()
 const typeFilter = ref('')
 const licenseFilter = ref('')
 const sourceInput = ref('')
+const activeTab = ref<'all' | 'recent'>('all')
+const page = ref(1)
+const pageSize = 40
 
-const filteredAssets = computed(() => {
-  return assetStore.assets.filter((asset) => {
-    const matchType = !typeFilter.value || asset.type === typeFilter.value
-    const matchLicense = !licenseFilter.value || asset.license === licenseFilter.value
-    return matchType && matchLicense
+function refresh() {
+  return assetStore.loadAssets({
+    page: page.value - 1,
+    size: pageSize,
+    type: typeFilter.value,
+    license: licenseFilter.value,
+    recent: activeTab.value === 'recent'
   })
+}
+
+watch([activeTab, typeFilter, licenseFilter], () => {
+  page.value = 1
+  void refresh()
 })
+watch(page, () => void refresh())
+void refresh()
 
 async function handleFileChange(file: { name: string; raw?: File }) {
   const raw = file.raw
   if (!raw) return
   try {
     const result = await assetStore.uploadAsset(raw, sourceInput.value)
+    activeTab.value = 'recent'
+    typeFilter.value = ''
+    licenseFilter.value = ''
+    page.value = 1
+    await refresh()
     if (result.license === 'blocked') {
       ElMessage.warning(`${file.name} 未通过授权校验`)
     } else if (result.license === 'pending') {
@@ -46,22 +62,16 @@ function licenseMeta(status: LicenseStatus) {
   return map[status]
 }
 
-async function authorize(asset: AssetItem) {
-  await assetStore.setLicense(asset.id, 'authorized')
-  ElMessage.success('素材授权状态已更新')
-}
-
-async function block(asset: AssetItem) {
-  await assetStore.setLicense(asset.id, 'blocked')
-  ElMessage.success('素材已标记为受限')
-}
-
 async function removeAsset(asset: AssetItem) {
-  await assetStore.removeAsset(asset.id)
-  ElMessage.success('素材已移除')
+  try {
+    await assetStore.removeAsset(asset.id)
+    await refresh()
+    if (page.value > 1 && page.value > Math.ceil(assetStore.total / pageSize)) page.value--
+    ElMessage.success('素材已移除')
+  } catch {
+    ElMessage.error('素材删除失败，可能正在被项目使用')
+  }
 }
-
-onMounted(() => assetStore.loadAssets())
 
 function typeIcon(type: AssetType) {
   return type === 'image' ? Picture : type === 'audio' ? Microphone : VideoCamera
@@ -74,74 +84,87 @@ function typeIcon(type: AssetType) {
       <StatCard label="图片素材" :value="assetStore.imageCount" tone="primary" :icon="Picture" />
       <StatCard label="音频素材" :value="assetStore.audioCount" tone="accent" :icon="Microphone" />
       <StatCard label="视频素材" :value="assetStore.videoCount" tone="neutral" :icon="VideoCamera" />
-      <StatCard label="已授权素材" :value="assetStore.authorizedCount" tone="neutral" :icon="CircleCheck" />
+      <StatCard label="凭证已审核" :value="assetStore.reviewedCount" tone="neutral" :icon="CircleCheck" />
     </div>
 
     <section class="band">
       <div class="band-title">
         <div>
           <h2>素材上传</h2>
-          <p class="sub">自定义素材将优先参与分镜画面与音频生成</p>
+          <p class="sub">上传素材会保存在下方；凭证已审核的图片可在生成配置中选用</p>
         </div>
       </div>
-      <el-upload drag multiple :auto-upload="false" accept="image/*,audio/*,video/*" :on-change="handleFileChange" class="upload-zone">
+      <div class="source-row">
+        <el-input v-model="sourceInput" placeholder="上传前填写素材来源（如：浙江省文化和旅游厅官方素材库）" class="source-input" clearable />
+        <span class="muted">来源仅供审核参考；上传后需在合规中心登记授权凭证</span>
+      </div>
+      <el-upload drag multiple :auto-upload="false" :show-file-list="false" accept=".png,.jpg,.jpeg,.webp,.wav,.mp3,.aac,.mp4,.mov,.webm" :on-change="handleFileChange" class="upload-zone">
         <el-icon class="upload-icon"><UploadFilled /></el-icon>
         <div class="upload-text">拖拽文件到此处，或点击选择</div>
         <template #tip>
-          <div class="muted upload-tip">上传后进入待审核状态，版权校验通过后可用于生成任务</div>
+          <div class="muted upload-tip">支持 PNG/JPG/WebP、MP3/WAV/AAC、MP4/MOV/WebM；上传后进入待审核</div>
         </template>
       </el-upload>
-      <div class="source-row">
-        <el-input v-model="sourceInput" placeholder="填写素材来源（如：浙江省文化和旅游厅官方素材库）" class="source-input" clearable />
-        <span class="muted">来源将参与素材授权校验，未授权素材禁止用于生成任务</span>
-      </div>
     </section>
 
     <section class="band">
       <div class="band-title">
         <div>
           <h2>素材库</h2>
-          <p class="sub">共 {{ assetStore.assets.length }} 个素材</p>
+          <p class="sub">当前筛选共 {{ assetStore.total }} 个素材；内置图片与上传素材均计入顶部数量</p>
         </div>
         <div class="toolbar">
+          <button type="button" class="library-tab" :class="{ active: activeTab === 'all' }" @click="activeTab = 'all'">全部</button>
+          <button type="button" class="library-tab" :class="{ active: activeTab === 'recent' }" @click="activeTab = 'recent'">最近</button>
           <el-select v-model="typeFilter" placeholder="全部类型" clearable class="filter-select">
             <el-option label="图片" value="image" />
             <el-option label="音频" value="audio" />
             <el-option label="视频" value="video" />
           </el-select>
           <el-select v-model="licenseFilter" placeholder="全部授权" clearable class="filter-select">
-            <el-option label="已授权" value="authorized" />
+            <el-option label="授权状态（含历史）" value="authorized" />
             <el-option label="待审核" value="pending" />
             <el-option label="受限" value="blocked" />
           </el-select>
         </div>
       </div>
-      <div v-if="!filteredAssets.length" class="empty-tip">暂无素材</div>
+      <div v-if="assetStore.error" class="empty-tip">
+        {{ assetStore.error }} <el-button link type="primary" @click="refresh">重试</el-button>
+      </div>
+      <div v-else-if="assetStore.loading" class="empty-tip">正在加载素材…</div>
+      <div v-else-if="!assetStore.assets.length" class="empty-tip">{{ activeTab === 'recent' ? '还没有最近上传或使用的素材' : '暂无素材' }}</div>
       <div v-else class="asset-grid">
-        <div v-for="asset in filteredAssets" :key="asset.id" class="asset-item">
+        <div v-for="asset in assetStore.assets" :key="asset.id" class="asset-item">
           <div class="asset-preview">
-            <SceneThumb v-if="asset.type === 'image' && asset.sceneKey" :scene-key="asset.sceneKey" />
+            <img v-if="asset.type === 'image' && asset.url && asset.available" :src="asset.url" :alt="asset.name" loading="lazy" />
+            <audio v-else-if="asset.type === 'audio' && asset.url && asset.available" :src="asset.url" controls preload="none" />
+            <video v-else-if="asset.type === 'video' && asset.url && asset.available" :src="asset.url" controls preload="metadata" />
             <div v-else class="type-block" :class="`type-${asset.type}`">
               <el-icon><component :is="typeIcon(asset.type)" /></el-icon>
-              <span>{{ asset.type === 'image' ? '图片' : asset.type === 'audio' ? '音频' : '视频' }}</span>
+              <span>{{ asset.available ? asset.type === 'image' ? '图片' : asset.type === 'audio' ? '音频' : '视频' : '文件不存在' }}</span>
             </div>
           </div>
           <div class="asset-body">
             <div class="asset-name" :title="asset.name">{{ asset.name }}</div>
-            <div class="asset-meta muted">{{ asset.size }} · {{ asset.uploadedAt }}</div>
+            <div class="asset-meta muted">{{ asset.sourceType === 'rag' ? '内置图片' : asset.size }} · {{ asset.uploadedAt || '本地素材' }}</div>
+            <div v-if="activeTab === 'recent'" class="asset-meta muted">
+              {{ asset.recentReason === 'used' ? '最近使用' : '最近上传' }}：{{ asset.recentAt }}
+            </div>
             <div class="license-line" :title="asset.licenseMeta.source">{{ asset.licenseMeta.source }}</div>
             <div class="license-line muted">{{ asset.licenseMeta.owner }} · {{ asset.licenseMeta.proof }}</div>
             <div class="asset-footer">
-              <el-tag :type="licenseMeta(asset.license).type" size="small" effect="light">{{ licenseMeta(asset.license).text }}</el-tag>
-              <div class="asset-actions">
-                <el-button v-if="asset.license !== 'authorized'" link type="primary" size="small" @click="authorize(asset)">标记授权</el-button>
-                <el-button v-if="asset.license !== 'blocked'" link type="warning" size="small" :icon="Warning" @click="block(asset)">受限</el-button>
+              <el-tag :type="asset.license === 'authorized' && !asset.reviewed ? 'warning' : licenseMeta(asset.license).type" size="small" effect="light">
+                {{ asset.license === 'authorized' && !asset.reviewed ? '旧授权待复核' : licenseMeta(asset.license).text }}
+              </el-tag>
+              <div v-if="asset.sourceType !== 'rag'" class="asset-actions">
                 <el-button link type="danger" size="small" :icon="Delete" @click="removeAsset(asset)">删除</el-button>
               </div>
             </div>
           </div>
         </div>
       </div>
+      <el-pagination v-if="!assetStore.error && assetStore.total > pageSize" v-model:current-page="page"
+        :page-size="pageSize" :total="assetStore.total" layout="total, prev, pager, next" class="library-pagination" />
     </section>
   </div>
 </template>
@@ -184,14 +207,27 @@ function typeIcon(type: AssetType) {
 
 .asset-preview {
   aspect-ratio: 16 / 10;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #edf2f2;
 }
 
-.asset-preview :deep(.scene-thumb) {
+.asset-preview img,
+.asset-preview video {
+  width: 100%;
   height: 100%;
+  object-fit: cover;
+}
+
+.asset-preview audio {
+  width: calc(100% - 16px);
 }
 
 .type-block {
   height: 100%;
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -249,8 +285,28 @@ function typeIcon(type: AssetType) {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-top: 10px;
+  margin-bottom: 10px;
   flex-wrap: wrap;
+}
+
+.library-tab {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--text);
+  padding: 7px 12px;
+  cursor: pointer;
+}
+
+.library-tab.active {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.library-pagination {
+  justify-content: flex-end;
+  margin-top: 16px;
 }
 
 .source-input {

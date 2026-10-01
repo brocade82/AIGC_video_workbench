@@ -4,18 +4,18 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Check, Film, Refresh, Switch } from '@element-plus/icons-vue'
 import { useTaskStore } from '@/stores/tasks'
-import { useComplianceStore } from '@/stores/compliance'
 import SceneThumb from '@/components/SceneThumb.vue'
 import StageProgress from '@/components/StageProgress.vue'
 import StatusTag from '@/components/StatusTag.vue'
-import { emotions, musicStyles } from '@/utils/mock'
+import { emotions } from '@/utils/mock'
 import { checkShot, highestSeverity } from '@/utils/safety'
-import type { StoryboardShot } from '@/types'
+import { fetchAssetCatalog, useAuthorizedAsset } from '@/api/modules'
+import { mapAsset } from '@/stores/assets'
+import type { AssetItem, StoryboardShot } from '@/types'
 
 const route = useRoute()
 const router = useRouter()
 const taskStore = useTaskStore()
-const complianceStore = useComplianceStore()
 
 const editableTasks = computed(() => taskStore.tasks.filter((t) => t.status === 'completed'))
 const selectedId = ref<string>((route.params.id as string) || editableTasks.value[0]?.id || '')
@@ -29,12 +29,18 @@ const selectedShot = computed(() => editing.value.find((s) => s.seq === selected
 const selectedFindings = computed(() => (selectedShot.value ? checkShot(selectedShot.value) : []))
 const selectedSeverity = computed(() => highestSeverity(selectedFindings.value))
 const saving = ref(false)
+const imagePickerOpen = ref(false)
+const libraryImages = ref<AssetItem[]>([])
+const libraryPage = ref(1)
+const libraryTotal = ref(0)
+const libraryLoading = ref(false)
+const replacingImage = ref(false)
 const hasUnsavedChanges = computed(() => editing.value.length !== originalShots.value.length
   || editing.value.some((shot) => {
     const original = originalShots.value.find((item) => item.id === shot.id)
     return !original || shot.visual !== original.visual || shot.script !== original.script
       || shot.voiceover !== original.voiceover || shot.emotion !== original.emotion
-      || shot.duration !== original.duration
+      || shot.duration !== original.duration || shot.music !== original.music
   }))
 
 const previewPlaying = ref(false)
@@ -85,12 +91,10 @@ async function save(): Promise<boolean> {
   for (const shot of editing.value) {
     const findings = checkShot(shot)
     if (findings.some((f) => f.severity === 'high')) {
-      complianceStore.runSafetyCheck(shot, `镜头 ${shot.seq}`)
       ElMessage.error(`镜头 ${shot.seq} 存在违规内容，已拦截保存`)
       return false
     }
   }
-  complianceStore.runSafetyCheck(selectedShot.value ?? { script: '', voiceover: '', visual: '' }, `任务 ${task.value.id}`)
   saving.value = true
   const saved = await taskStore.saveShots(task.value.id, editing.value)
   saving.value = false
@@ -170,6 +174,45 @@ function stopPreview() {
   previewProgress.value = 0
 }
 
+async function loadAuthorizedImages() {
+  libraryLoading.value = true
+  try {
+    const catalog = await fetchAssetCatalog({ page: libraryPage.value - 1, size: 24, type: 'image', license: 'REVIEWED' })
+    libraryImages.value = catalog.items.map(mapAsset)
+    libraryTotal.value = catalog.total
+  } catch {
+    libraryImages.value = []
+    libraryTotal.value = 0
+    ElMessage.error('已审核图片加载失败')
+  } finally {
+    libraryLoading.value = false
+  }
+}
+
+async function openAssetPicker() {
+  if (hasUnsavedChanges.value && !(await save())) return
+  imagePickerOpen.value = true
+  libraryPage.value = 1
+  await loadAuthorizedImages()
+}
+
+async function chooseAuthorizedImage(asset: AssetItem) {
+  if (!selectedShot.value || !task.value || asset.sourceType !== 'upload' || !asset.available) return
+  replacingImage.value = true
+  try {
+    await useAuthorizedAsset(selectedShot.value.id, asset.id)
+    await taskStore.ensureDetail(task.value.id)
+    imagePickerOpen.value = false
+    ElMessage.success('已替换为审核通过的图片；请重新生成成片')
+  } catch {
+    ElMessage.error('图片替换失败，请确认授权状态与素材文件')
+  } finally {
+    replacingImage.value = false
+  }
+}
+
+watch(libraryPage, () => { if (imagePickerOpen.value) void loadAuthorizedImages() })
+
 onUnmounted(stopPreview)
 </script>
 
@@ -186,7 +229,7 @@ onUnmounted(stopPreview)
         <div class="band-title">
           <div>
             <h2>{{ task.title }}</h2>
-            <p class="sub">{{ serialLabel(task) }} · {{ task.params.city }} {{ task.params.scenic }} · {{ task.params.style }} · 水印已启用</p>
+            <p class="sub">{{ serialLabel(task) }} · {{ task.params.city }} {{ task.params.scenic }} · {{ task.params.style }}</p>
           </div>
           <div class="toolbar">
             <el-select :model-value="task.id" class="task-select" @change="selectTask">
@@ -221,7 +264,7 @@ onUnmounted(stopPreview)
           >
             <div class="timeline-index">{{ shot.seq }}</div>
             <img v-if="shot.imageUrl" :src="shot.imageUrl" class="timeline-img" alt="" />
-            <SceneThumb v-else :scene-key="shot.sceneKey" :payload="shot.watermark?.payload" show-badge class="timeline-thumb" />
+            <SceneThumb v-else :scene-key="shot.sceneKey" class="timeline-thumb" />
             <div class="timeline-meta">
               <span>{{ shot.emotion }} · {{ shot.duration }}s</span>
               <strong v-if="shot.audioSync">音画同步</strong>
@@ -263,10 +306,10 @@ onUnmounted(stopPreview)
               </el-select>
             </div>
             <div class="field-row">
-              <label>配乐风格（暂未接入生成）</label>
-              <el-select v-model="selectedShot.music" class="full-select" disabled>
-                <el-option v-for="music in musicStyles" :key="music" :label="music" :value="music" />
-              </el-select>
+              <label>{{ selectedShot.seq === 1 ? '全片配乐建议（首镜头）' : '当前镜头配乐建议' }}</label>
+              <el-input v-model="selectedShot.music" type="textarea" :rows="2" resize="none"
+                :disabled="task?.params.musicProvider === 'none' || selectedShot.seq !== 1"
+                placeholder="阶段二的配乐建议；创建时填写的背景音乐描述优先" />
             </div>
             <div class="field-row">
               <label>镜头时长（秒）</label>
@@ -281,7 +324,7 @@ onUnmounted(stopPreview)
           <div class="preview-panel">
             <div class="preview-screen" @click="togglePreview">
               <img v-if="selectedShot.imageUrl" :src="selectedShot.imageUrl" class="preview-img" alt="" />
-              <SceneThumb v-else :scene-key="selectedShot.sceneKey" :payload="selectedShot.watermark?.payload" show-badge class="preview-scene" />
+              <SceneThumb v-else :scene-key="selectedShot.sceneKey" class="preview-scene" />
               <div class="preview-shade" />
               <div class="subtitle-line">{{ selectedShot.voiceover || selectedShot.script }}</div>
               <div class="preview-time">{{ Math.round((previewProgress || 0) * (selectedShot.duration ?? 5) * 10) / 10 }}s</div>
@@ -292,26 +335,49 @@ onUnmounted(stopPreview)
             <div class="preview-bar">
               <div class="preview-progress" :style="{ width: `${(previewProgress || 0) * 100}%` }" />
             </div>
-            <audio v-if="selectedShot.voiceUrl" :src="selectedShot.voiceUrl" controls class="audio-player" />
+            <div v-if="selectedShot.voiceUrl" class="audio-track">
+              <span>当前镜头配音</span>
+              <audio :src="selectedShot.voiceUrl" controls class="audio-player" />
+            </div>
+            <div v-if="task.params.musicProvider !== 'none' && selectedShot.musicUrl" class="audio-track">
+              <span>全片背景音乐</span>
+              <audio :src="selectedShot.musicUrl" controls class="audio-player" />
+            </div>
             <div class="watermark-box">
-              <div class="watermark-head">
-                <span>隐形溯源水印</span>
-                <el-tag type="success" size="small" effect="light">已嵌入</el-tag>
-              </div>
-              <div class="mono payload-text">{{ selectedShot.watermark?.payload || 'ZJTV|待嵌入' }}</div>
-              <div class="mono muted">SHA-256：{{ selectedShot.watermark?.digest || '待生成' }}</div>
+              <div class="watermark-head"><span>水印与授权</span></div>
+              <div class="muted">此处没有逐镜验证结果。请在合规中心上传当前图片检测水印，并核验素材来源。</div>
             </div>
             <div class="shot-actions">
+              <el-button size="small" :disabled="!canEdit" @click="openAssetPicker">选择已审核图片</el-button>
               <el-button size="small" type="primary" plain :icon="Refresh" @click="regenerateAllStoryboards">重新生成整套分镜</el-button>
             </div>
           </div>
         </div>
       </section>
+      <el-dialog v-model="imagePickerOpen" title="选择已审核上传图片" width="720px">
+        <p class="muted">只有在素材库完成凭证审核的上传图片可用于替换。内置 RAG 图片需另行核验来源。</p>
+        <div v-loading="libraryLoading" class="reviewed-image-grid">
+          <div v-for="asset in libraryImages" :key="asset.id" class="reviewed-image-card">
+            <img v-if="asset.url" :src="asset.url" :alt="asset.name" />
+            <strong>{{ asset.name }}</strong>
+            <span class="muted">{{ asset.licenseMeta.source }}</span>
+            <el-button size="small" type="primary" :disabled="replacingImage || !asset.available || asset.sourceType !== 'upload'"
+              @click="chooseAuthorizedImage(asset)">选用</el-button>
+          </div>
+        </div>
+        <p v-if="!libraryLoading && !libraryImages.length" class="muted">暂无已审核图片，请先到素材库上传并在合规中心审核。</p>
+        <el-pagination v-if="libraryTotal > 24" v-model:current-page="libraryPage" :page-size="24"
+          :total="libraryTotal" layout="total, prev, pager, next" />
+      </el-dialog>
     </template>
   </div>
 </template>
 
 <style scoped>
+.reviewed-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.reviewed-image-card { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.reviewed-image-card img { width: 100%; height: 100px; object-fit: cover; }
+.reviewed-image-card strong, .reviewed-image-card span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-select {
   width: 240px;
 }
@@ -531,6 +597,13 @@ onUnmounted(stopPreview)
   width: 100%;
   height: 34px;
   margin-bottom: 10px;
+}
+
+.audio-track > span {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .watermark-box {

@@ -1,411 +1,254 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import * as echarts from 'echarts'
-import { CircleCheck, DocumentChecked, Download, Lock, Search, Timer } from '@element-plus/icons-vue'
-import { useComplianceStore } from '@/stores/compliance'
+import { fetchComplianceRecords, fetchComplianceSummary, embedBackendWatermark, verifyBackendWatermark, checkTextSafety, checkVisualSafety, updateAssetLicense } from '@/api/modules'
 import { useAssetStore } from '@/stores/assets'
-import StatCard from '@/components/StatCard.vue'
-import { digestText, embedWatermark, verifyWatermark } from '@/utils/watermark'
-import { checkText, checkVisual } from '@/utils/safety'
-import type { SafetyFinding } from '@/types'
+import type { AssetItem, SafetyFinding } from '@/types'
 
-const complianceStore = useComplianceStore()
+type RecordRow = { id: number; recordType: string; projectId?: number; payload?: string; digest?: string; detail?: string; operator?: string; createdAt?: string }
+type Summary = { watermarkRecords: number; safetyChecks: number; licenseChecks: number; auditRecords: number }
 const assetStore = useAssetStore()
-
-const embedPayload = ref('ZJTV|VT-20260803-001|S01|西湖|20260825')
+const records = ref<RecordRow[]>([])
+const summary = ref<Summary | null>(null)
+const loading = ref(false)
+const error = ref('')
+const licenseFilter = ref('PENDING')
+const page = ref(1)
+const pageSize = 40
+const reviewOpen = ref(false)
+const reviewAsset = ref<AssetItem | null>(null)
+const reviewStatus = ref<'AUTHORIZED' | 'BLOCKED'>('AUTHORIZED')
+const reviewToken = ref('')
+watch(reviewOpen, open => { if (!open) reviewToken.value = '' })
+const proof = ref('')
+const owner = ref('')
+const scope = ref('')
+const reviewing = ref(false)
+const payload = ref('ZJTV|SAMPLE|2026')
 const sampleUrl = ref('')
 const sampleDigest = ref('')
-const verifyResult = ref<{ payload: string; verified: boolean } | null>(null)
+const verifyResult = ref<{ valid: boolean; payload?: string } | null>(null)
 const safetyText = ref('')
 const safetyFindings = ref<SafetyFinding[]>([])
-const chartRef = ref<HTMLDivElement | null>(null)
-let chart: echarts.ECharts | null = null
-let resizeHandler: (() => void) | null = null
+const checked = ref(false)
+const checking = ref(false)
+
+async function refreshRecords() {
+  try {
+    const [nextSummary, nextRecords] = await Promise.all([fetchComplianceSummary(), fetchComplianceRecords()])
+    summary.value = nextSummary
+    records.value = nextRecords
+    error.value = ''
+  } catch {
+    error.value = '合规记录读取失败，请确认后端服务可用'
+  }
+}
+
+async function refreshAssets() {
+  await assetStore.loadAssets({ page: page.value - 1, size: pageSize, license: licenseFilter.value })
+}
+watch(licenseFilter, () => { page.value = 1; void refreshAssets() })
+watch(page, () => { void refreshAssets() })
+onMounted(() => { void refreshRecords(); void refreshAssets() })
+
+function openReview(asset: AssetItem, status: 'AUTHORIZED' | 'BLOCKED') {
+  reviewAsset.value = asset
+  reviewStatus.value = status
+  proof.value = ''
+  owner.value = ''
+  scope.value = ''
+  reviewToken.value = ''
+  reviewOpen.value = true
+}
+
+async function submitReview() {
+  if (!reviewAsset.value) return
+  if (!reviewToken.value.trim()) { ElMessage.warning('请输入审核令牌'); return }
+  if (reviewStatus.value === 'AUTHORIZED' && (!proof.value.trim() || !owner.value.trim() || !scope.value.trim())) {
+    ElMessage.warning('请填写授权凭证、权利人和使用范围')
+    return
+  }
+  reviewing.value = true
+  try {
+    await updateAssetLicense(reviewAsset.value.id, {
+      status: reviewStatus.value, proof: proof.value.trim(), owner: owner.value.trim(), scope: scope.value.trim()
+    }, reviewToken.value)
+    reviewOpen.value = false
+    reviewToken.value = ''
+    await Promise.all([refreshAssets(), refreshRecords()])
+    ElMessage.success('审核结果已保存')
+  } catch {
+    ElMessage.error('审核失败：请检查服务端审核令牌和凭证信息')
+  } finally {
+    reviewing.value = false
+  }
+}
 
 async function embedSample() {
-  const canvas = document.createElement('canvas')
-  canvas.width = 640
-  canvas.height = 360
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return
-  const gradient = ctx.createLinearGradient(0, 0, 0, 360)
-  gradient.addColorStop(0, '#cfe3d2')
-  gradient.addColorStop(1, '#6fa8c8')
-  ctx.fillStyle = gradient
-  ctx.fillRect(0, 0, 640, 360)
-  ctx.fillStyle = 'rgba(15, 24, 27, 0.45)'
-  for (let i = 0; i < 4; i++) {
-    ctx.beginPath()
-    ctx.moveTo(0, 240 + i * 30)
-    ctx.lineTo(200 + i * 60, 130)
-    ctx.lineTo(330 + i * 50, 240 + i * 30)
-    ctx.closePath()
-    ctx.fill()
-  }
-  ctx.fillStyle = '#fff'
-  ctx.font = '26px "PingFang SC", sans-serif'
-  ctx.fillText('浙江文旅 · 隐形水印样例', 220, 210)
-  await embedWatermark(canvas, embedPayload.value)
-  sampleUrl.value = canvas.toDataURL('image/png')
-  sampleDigest.value = await digestText(embedPayload.value)
-  complianceStore.addWatermarkRecord({
-    id: `WM-${Date.now()}`,
-    taskId: 'VT-20260803-001',
-    shotSeq: 1,
-    payload: embedPayload.value,
-    digest: sampleDigest.value,
-    algorithm: 'LSB-PIXEL',
-    embeddedAt: new Date().toISOString(),
-    verified: true
-  })
-  ElMessage.success('水印样例已生成')
-}
-
-function downloadSample() {
-  if (!sampleUrl.value) return
-  const anchor = document.createElement('a')
-  anchor.href = sampleUrl.value
-  anchor.download = 'watermark-sample.png'
-  anchor.click()
-}
-
-async function verifyFile(file: File | undefined) {
-  if (!file) return
-  const bitmap = await createImageBitmap(file)
-  const canvas = document.createElement('canvas')
-  canvas.width = bitmap.width
-  canvas.height = bitmap.height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return
-  ctx.drawImage(bitmap, 0, 0)
-  const result = verifyWatermark(canvas)
-  verifyResult.value = result
-  if (result?.verified) {
-    complianceStore.addLog(`水印验证通过：${result.payload}`, 'info')
-    ElMessage.success('水印验证通过')
-  } else {
-    complianceStore.addLog('水印验证未通过或图像无水印', 'warning')
-    ElMessage.warning('未检测到有效溯源水印')
+  loading.value = true
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = 640
+    canvas.height = 360
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('无法创建画布')
+    const gradient = ctx.createLinearGradient(0, 0, 640, 360)
+    gradient.addColorStop(0, '#cfe3d2')
+    gradient.addColorStop(1, '#6fa8c8')
+    ctx.fillStyle = gradient
+    ctx.fillRect(0, 0, 640, 360)
+    ctx.fillStyle = '#183b45'
+    ctx.font = '28px sans-serif'
+    ctx.fillText('浙江文旅 · 水印样例', 150, 190)
+    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+    if (!blob) throw new Error('无法导出图片')
+    const form = new FormData()
+    form.append('image', blob, 'sample.png')
+    form.append('payload', payload.value)
+    const result = await embedBackendWatermark(form)
+    sampleUrl.value = result.url
+    sampleDigest.value = result.digest
+    await refreshRecords()
+    ElMessage.success('水印样例已由后端生成')
+  } catch {
+    ElMessage.error('生成水印样例失败')
+  } finally {
+    loading.value = false
   }
 }
 
-function handleVerifyFile(file: { raw?: File }) {
-  verifyFile(file.raw)
+async function verifyFile(file: { raw?: File }) {
+  if (!file.raw) return
+  try {
+    const form = new FormData()
+    form.append('image', file.raw)
+    verifyResult.value = await verifyBackendWatermark(form)
+    await refreshRecords()
+  } catch {
+    verifyResult.value = null
+    ElMessage.error('水印检测失败')
+  }
 }
 
-function runTextCheck() {
-  const findings = [...checkText(safetyText.value), ...checkVisual(safetyText.value)]
-  safetyFindings.value = findings
-  const severity = findings.some((f) => f.severity === 'high') ? 'danger' : findings.length ? 'warning' : 'info'
-  complianceStore.addLog(`合规中心文本检测完成：${findings.length} 项提示`, severity)
-  if (!findings.length) ElMessage.success('文本通过内容安全检测')
+async function runSafetyCheck() {
+  if (!safetyText.value.trim()) return
+  checking.value = true
+  checked.value = false
+  try {
+    const [text, visual] = await Promise.all([checkTextSafety(safetyText.value), checkVisualSafety(safetyText.value)])
+    safetyFindings.value = [...text.findings, ...visual.findings]
+    checked.value = true
+    await refreshRecords()
+  } catch {
+    ElMessage.error('内容安全检测失败')
+  } finally {
+    checking.value = false
+  }
 }
-
-function authorizeAsset(id: string) {
-  assetStore.setLicense(id, 'authorized')
-  ElMessage.success('素材授权已通过')
-}
-
-onMounted(() => {
-  assetStore.loadAssets()
-  if (!chartRef.value) return
-  chart = echarts.init(chartRef.value)
-  renderChart()
-  resizeHandler = () => chart?.resize()
-  window.addEventListener('resize', resizeHandler)
-})
-
-function renderChart() {
-  const metrics = complianceStore.optimizationMetrics
-  chart?.setOption({
-    tooltip: { trigger: 'axis' },
-    legend: { bottom: 0, icon: 'circle', textStyle: { color: '#6b7a80', fontSize: 12 } },
-    grid: { left: 40, right: 16, top: 20, bottom: 52 },
-    xAxis: { type: 'category', data: metrics.map((m) => m.stage), axisLabel: { color: '#6b7a80', fontSize: 11 } },
-    yAxis: { type: 'value', name: '秒', nameTextStyle: { color: '#6b7a80' }, axisLabel: { color: '#6b7a80' }, splitLine: { lineStyle: { color: '#e7ecee' } } },
-    color: ['#d97706', '#0f766e'],
-    series: [
-      { name: '优化前', type: 'bar', barWidth: 14, itemStyle: { borderRadius: [4, 4, 0, 0] }, data: metrics.map((m) => m.beforeSeconds) },
-      { name: '优化后', type: 'bar', barWidth: 14, itemStyle: { borderRadius: [4, 4, 0, 0] }, data: metrics.map((m) => m.afterSeconds) }
-    ]
-  })
-}
-
-onUnmounted(() => {
-  if (resizeHandler) window.removeEventListener('resize', resizeHandler)
-  chart?.dispose()
-  chart = null
-})
+watch(safetyText, () => { checked.value = false; safetyFindings.value = [] })
 </script>
 
 <template>
   <div class="page">
-    <div class="stat-row">
-      <StatCard label="已验证水印" :value="complianceStore.verifiedWatermarkCount" tone="primary" :icon="Lock" />
-      <StatCard label="已修复 BUG" :value="complianceStore.fixedBugCount" tone="accent" :icon="CircleCheck" />
-      <StatCard label="安全检测" :value="complianceStore.safetyChecks" tone="neutral" :icon="DocumentChecked" />
-      <StatCard label="平均耗时优化" :value="`-${Math.round((1 - complianceStore.averageTimeAfter / complianceStore.averageTimeBefore) * 100)}%`" tone="neutral" :icon="Timer" />
-    </div>
-
+    <el-alert v-if="error" :title="error" type="warning" :closable="false" show-icon />
     <section class="band">
-      <div class="band-title">
-        <div>
-          <h2>隐形溯源水印</h2>
-          <p class="sub">LSB-PIXEL 算法：把任务号、镜头号、景区与时间戳写入像素最低有效位，肉眼不可见</p>
-        </div>
-      </div>
-      <el-table :data="complianceStore.watermarkRecords" class="record-table">
-        <el-table-column prop="id" label="水印编号" width="150" />
-        <el-table-column prop="taskId" label="任务" width="160" />
-        <el-table-column prop="shotSeq" label="镜头" width="70" />
-        <el-table-column prop="payload" label="水印负载" min-width="240" show-overflow-tooltip />
-        <el-table-column prop="digest" label="摘要" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="algorithm" label="算法" width="120" />
-        <el-table-column label="状态" width="90">
-          <template #default="{ row }">
-            <el-tag :type="row.verified ? 'success' : 'warning'" size="small" effect="light">{{ row.verified ? '已验证' : '待验证' }}</el-tag>
-          </template>
-        </el-table-column>
-      </el-table>
-
-      <div class="watermark-tools">
-        <div class="tool-panel">
-          <div class="panel-title">嵌入验证工具</div>
-          <el-input v-model="embedPayload" placeholder="水印负载" class="payload-input" />
-          <div class="tool-actions">
-            <el-button type="primary" :icon="Lock" @click="embedSample">生成水印样例</el-button>
-            <el-button :icon="Download" :disabled="!sampleUrl" @click="downloadSample">下载 PNG</el-button>
-          </div>
-          <img v-if="sampleUrl" :src="sampleUrl" class="sample-img" alt="水印样例" />
-          <div v-if="sampleDigest" class="mono muted sample-digest">SHA-256：{{ sampleDigest }}</div>
-        </div>
-        <div class="tool-panel">
-          <div class="panel-title">水印验证</div>
-          <el-upload :auto-upload="false" :show-file-list="false" accept="image/*" :on-change="handleVerifyFile">
-            <el-button :icon="Search">上传图片验证水印</el-button>
-          </el-upload>
-          <div v-if="verifyResult" class="verify-box" :class="verifyResult.verified ? 'ok' : 'fail'">
-            <strong>{{ verifyResult.verified ? '检测到有效水印' : '未检测到有效水印' }}</strong>
-            <div v-if="verifyResult.verified" class="mono">{{ verifyResult.payload }}</div>
-          </div>
-        </div>
+      <div class="band-title"><div><h2>合规记录概览</h2><p class="sub">统计来自后端数据库，不包含演示数据</p></div><el-button @click="refreshRecords">刷新记录</el-button></div>
+      <div class="stat-grid">
+        <div>水印操作 <strong>{{ summary?.watermarkRecords ?? '—' }}</strong></div>
+        <div>安全检测 <strong>{{ summary?.safetyChecks ?? '—' }}</strong></div>
+        <div>授权检查 <strong>{{ summary?.licenseChecks ?? '—' }}</strong></div>
+        <div>项目审计 <strong>{{ summary?.auditRecords ?? '—' }}</strong></div>
       </div>
     </section>
 
     <section class="band">
-      <div class="band-title">
-        <div>
-          <h2>素材授权校验</h2>
-          <p class="sub">待审核 {{ assetStore.pendingCount }} · 受限 {{ assetStore.blockedCount }} · 已授权 {{ assetStore.authorizedCount }}</p>
-        </div>
+      <div class="band-title"><div><h2>图片水印工具</h2><p class="sub">由后端统一嵌入和读取 PNG 像素标记；检测到格式不等于证明版权归属</p></div></div>
+      <el-input v-model="payload" placeholder="水印负载" />
+      <div class="actions">
+        <el-button type="primary" :loading="loading" @click="embedSample">生成水印样例</el-button>
+        <a v-if="sampleUrl" :href="sampleUrl" download="watermark-sample.png">下载样例 PNG</a>
+        <el-upload :auto-upload="false" :show-file-list="false" accept="image/png" :on-change="verifyFile">
+          <el-button>上传 PNG 检测</el-button>
+        </el-upload>
       </div>
-      <div class="rule-strip">
-        <span>校验规则：官方/文旅局/景区/剧院等授权来源自动通过；缺少凭证进入审核队列；检测到“未授权/盗用”直接受限。</span>
-      </div>
-      <el-table :data="assetStore.assets.filter((a) => a.license !== 'authorized')" class="record-table">
+      <img v-if="sampleUrl" :src="sampleUrl" class="sample-img" alt="水印样例" />
+      <p v-if="sampleDigest" class="muted digest">摘要：{{ sampleDigest }}</p>
+      <el-alert v-if="verifyResult" :type="verifyResult.valid ? 'success' : 'warning'" :closable="false"
+        :title="verifyResult.valid ? '检测到支持的水印格式，不能据此确认权属' : '未检测到支持的水印格式'" />
+      <p v-if="verifyResult?.valid" class="digest">{{ verifyResult.payload }}</p>
+    </section>
+
+    <section class="band">
+      <div class="band-title"><div><h2>素材授权审核</h2><p class="sub">全库：待审核 {{ assetStore.pendingCount }} · 受限 {{ assetStore.blockedCount }} · 旧授权待复核 {{ assetStore.legacyCount }} · 凭证已审核 {{ assetStore.reviewedCount }}</p></div></div>
+      <p class="muted">上传来源只供参考。审核操作需要后端配置的令牌；内置 RAG 素材的权利来源尚未纳入此审核流程。</p>
+      <el-select v-model="licenseFilter" class="filter">
+        <el-option label="待审核" value="PENDING" />
+        <el-option label="受限" value="BLOCKED" />
+        <el-option label="旧授权待复核" value="LEGACY" />
+      </el-select>
+      <el-table :data="assetStore.assets" v-loading="assetStore.loading">
         <el-table-column prop="name" label="素材" min-width="180" />
-        <el-table-column prop="licenseMeta.source" label="来源" min-width="220" show-overflow-tooltip />
-        <el-table-column prop="licenseMeta.scope" label="使用范围" min-width="160" />
-        <el-table-column label="状态" width="100">
+        <el-table-column prop="licenseMeta.source" label="来源" min-width="180" />
+        <el-table-column prop="sourceType" label="类型" width="100" />
+        <el-table-column label="操作" width="190">
           <template #default="{ row }">
-            <el-tag :type="row.license === 'blocked' ? 'danger' : 'warning'" size="small" effect="light">{{ row.license === 'blocked' ? '受限' : '待审核' }}</el-tag>
+            <template v-if="row.sourceType === 'upload'">
+              <el-button link type="primary" @click="openReview(row, 'AUTHORIZED')">凭证审核</el-button>
+              <el-button v-if="row.license !== 'blocked'" link type="warning" @click="openReview(row, 'BLOCKED')">标记受限</el-button>
+            </template>
+            <span v-else class="muted">需先登记来源</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="authorizeAsset(row.id)">标记授权</el-button>
-          </template>
-        </el-table-column>
-        <template #empty>
-          <div class="empty-tip">无待审核或受限素材</div>
+      </el-table>
+      <el-pagination v-if="assetStore.total > pageSize" v-model:current-page="page" :page-size="pageSize"
+        :total="assetStore.total" layout="total, prev, pager, next" class="pager" />
+    </section>
+
+    <section class="band">
+      <div class="band-title"><div><h2>内容安全检测</h2><p class="sub">后端规则检查文本与画面提示词；高风险命中时生成入口也会拦截</p></div></div>
+      <el-input v-model="safetyText" type="textarea" :rows="3" placeholder="输入文案、台词或画面提示词" />
+      <div class="actions"><el-button type="primary" :loading="checking" @click="runSafetyCheck">开始检测</el-button></div>
+      <p v-if="checked && !safetyFindings.length" class="muted">当前规则未发现命中项；这不是完整的内容审核结论。</p>
+      <div v-for="(finding, index) in safetyFindings" :key="index" class="finding">
+        <el-tag :type="finding.severity === 'high' ? 'danger' : finding.severity === 'medium' ? 'warning' : 'info'">{{ finding.severity }}</el-tag>
+        {{ finding.rule }}：{{ finding.matched }}。{{ finding.suggestion }}
+      </div>
+    </section>
+
+    <section class="band">
+      <div class="band-title"><div><h2>最近审计记录</h2><p class="sub">最近 30 条后端记录；操作人仅为服务端标记，当前没有用户身份认证</p></div></div>
+      <el-table :data="records">
+        <el-table-column prop="recordType" label="类型" width="110" />
+        <el-table-column prop="detail" label="内容" min-width="220" />
+        <el-table-column prop="projectId" label="项目" width="90" />
+        <el-table-column prop="operator" label="来源" width="140" />
+        <el-table-column prop="createdAt" label="时间" width="190" />
+      </el-table>
+    </section>
+
+    <el-dialog v-model="reviewOpen" :title="reviewStatus === 'AUTHORIZED' ? '登记授权凭证' : '标记素材受限'" width="480px">
+      <p>{{ reviewAsset?.name }}</p>
+      <el-form label-position="top">
+        <el-form-item label="审核令牌"><el-input v-model="reviewToken" type="password" show-password autocomplete="off" /></el-form-item>
+        <template v-if="reviewStatus === 'AUTHORIZED'">
+          <el-form-item label="凭证编号或文件索引"><el-input v-model="proof" placeholder="必须可回查真实凭证" /></el-form-item>
+          <el-form-item label="权利人"><el-input v-model="owner" /></el-form-item>
+          <el-form-item label="使用范围"><el-input v-model="scope" /></el-form-item>
         </template>
-      </el-table>
-    </section>
-
-    <section class="band">
-      <div class="band-title">
-        <div>
-          <h2>内容安全检测</h2>
-          <p class="sub">违规文本过滤与敏感画面提示词检测，命中高优先级规则时拦截生成</p>
-        </div>
-      </div>
-      <el-input v-model="safetyText" type="textarea" :rows="3" placeholder="输入文案、台词或画面提示词进行检测" resize="none" />
-      <div class="tool-actions">
-        <el-button type="primary" :icon="Search" @click="runTextCheck">开始检测</el-button>
-      </div>
-      <div v-if="safetyFindings.length" class="finding-list">
-        <div v-for="finding in safetyFindings" :key="finding.rule" class="finding-item" :class="`severity-${finding.severity}`">
-          <el-tag :type="finding.severity === 'high' ? 'danger' : finding.severity === 'medium' ? 'warning' : 'info'" size="small">
-            {{ finding.severity }}
-          </el-tag>
-          <span>{{ finding.rule }}：命中“{{ finding.matched }}”，{{ finding.suggestion }}</span>
-        </div>
-      </div>
-      <div v-else-if="safetyText" class="pass-note">文本通过内容安全检测</div>
-    </section>
-
-    <section class="band">
-      <div class="band-title">
-        <div>
-          <h2>联调修复与性能优化</h2>
-          <p class="sub">阶段五全系统联调：音画错位、画风不统一、生成耗时过长均已修复</p>
-        </div>
-      </div>
-      <div ref="chartRef" class="chart" />
-      <el-table :data="complianceStore.bugFixes" class="record-table">
-        <el-table-column prop="id" label="编号" width="90" />
-        <el-table-column prop="title" label="问题" min-width="150" />
-        <el-table-column prop="cause" label="根因" min-width="240" show-overflow-tooltip />
-        <el-table-column prop="fix" label="修复方案" min-width="260" show-overflow-tooltip />
-        <el-table-column prop="before" label="修复前" width="160" show-overflow-tooltip />
-        <el-table-column prop="after" label="修复后" width="160" show-overflow-tooltip />
-        <el-table-column label="状态" width="90">
-          <template #default="{ row }">
-            <el-tag :type="row.status === 'verified' ? 'success' : 'warning'" size="small" effect="light">{{ row.status === 'verified' ? '已验证' : '已修复' }}</el-tag>
-          </template>
-        </el-table-column>
-      </el-table>
-    </section>
-
-    <section class="band">
-      <div class="band-title">
-        <div>
-          <h2>审计日志</h2>
-          <p class="sub">水印嵌入、授权校验、安全检测与导出操作记录</p>
-        </div>
-      </div>
-      <el-table :data="complianceStore.auditLogs">
-        <el-table-column prop="action" label="操作内容" min-width="260" />
-        <el-table-column prop="operator" label="操作人" width="120" />
-        <el-table-column prop="createdAt" label="时间" width="170" />
-        <el-table-column label="级别" width="90">
-          <template #default="{ row }">
-            <el-tag :type="row.level === 'danger' ? 'danger' : row.level === 'warning' ? 'warning' : 'info'" size="small" effect="light">
-              {{ row.level === 'danger' ? '拦截' : row.level === 'warning' ? '提示' : '记录' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-      </el-table>
-    </section>
+      </el-form>
+      <template #footer><el-button @click="reviewOpen = false">取消</el-button><el-button type="primary" :loading="reviewing" @click="submitReview">提交审核</el-button></template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
-.record-table {
-  margin-top: 12px;
-}
-
-.watermark-tools {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  margin-top: 14px;
-}
-
-.tool-panel {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 14px;
-}
-
-.panel-title {
-  font-weight: 600;
-  margin-bottom: 10px;
-}
-
-.payload-input {
-  margin-bottom: 10px;
-}
-
-.tool-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin: 10px 0;
-}
-
-.sample-img {
-  width: 100%;
-  max-width: 360px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  display: block;
-}
-
-.sample-digest {
-  margin-top: 8px;
-  font-size: 11px;
-  word-break: break-all;
-}
-
-.verify-box {
-  margin-top: 12px;
-  border-radius: 8px;
-  padding: 10px 12px;
-  font-size: 13px;
-}
-
-.verify-box.ok {
-  background: var(--primary-soft);
-  color: var(--primary);
-}
-
-.verify-box.fail {
-  background: #fdeae7;
-  color: var(--danger);
-}
-
-.verify-box .mono {
-  margin-top: 6px;
-  font-size: 11px;
-  word-break: break-all;
-}
-
-.rule-strip {
-  background: #eef5f3;
-  color: #38635d;
-  border-radius: 8px;
-  padding: 10px 12px;
-  font-size: 12px;
-}
-
-.finding-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.finding-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 10px 12px;
-  font-size: 13px;
-}
-
-.finding-item.severity-high {
-  border-color: #f3c0b9;
-  background: #fdf1f0;
-}
-
-.pass-note {
-  margin-top: 12px;
-  color: var(--primary);
-  font-size: 13px;
-}
-
-.chart {
-  height: 260px;
-  margin: 6px 0 12px;
-}
-
-@media (max-width: 900px) {
-  .watermark-tools {
-    grid-template-columns: 1fr;
-  }
-}
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.stat-grid > div { border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+.stat-grid strong { font-size: 24px; }
+.actions { display: flex; align-items: center; gap: 12px; margin: 12px 0; flex-wrap: wrap; }
+.sample-img { display: block; max-width: 360px; width: 100%; border-radius: 8px; margin-top: 10px; }
+.digest { overflow-wrap: anywhere; }
+.filter { width: 160px; margin: 8px 0 12px; }
+.pager { margin-top: 14px; }
+.finding { padding: 8px 0; display: flex; align-items: center; gap: 8px; }
 </style>

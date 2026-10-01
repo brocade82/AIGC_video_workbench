@@ -21,12 +21,12 @@ class EdgeTtsAudioProviderTest {
     }
 
     @Test
-    void clampsSlowSpeechAndLowersPitchForSeriousNarration() {
+    void neverSlowsShortSpeechToFillTheScene() {
         EdgeTtsAudioProvider.SpeechStyle style = provider.speechStyleFor(
                 "欢迎来到浙江", "庄重", 12.0);
 
-        assertEquals("-12%", style.rate());
+        assertEquals("+0%", style.rate());
         assertEquals("-2Hz", style.pitch());
-        assertEquals(List.of("--rate=-12%", "--pitch=-2Hz"), provider.tuningArguments(style));
+        assertEquals(List.of("--rate=+0%", "--pitch=-2Hz"), provider.tuningArguments(style));
     }
 }

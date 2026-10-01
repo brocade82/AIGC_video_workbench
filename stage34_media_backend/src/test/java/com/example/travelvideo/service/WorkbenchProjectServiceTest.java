@@ -25,6 +25,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -35,6 +36,27 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class WorkbenchProjectServiceTest {
 
+    @Test
+    void saveShotsRejectsHighRiskContentBeforeDatabaseWrite() {
+        assertThrows(IllegalArgumentException.class, () -> projectService().saveShots(7L,
+                List.of(Map.of("copywriting", "赌博宣传", "visualPrompt", "西湖"))));
+        verify(projectRepository, never()).findById(any());
+    }
+
+    @Test
+    void saveShotsRejectsClientSuppliedMediaPath() {
+        Project project = new Project();
+        project.setId(7L);
+        Storyboard shot = existingShot(project, 11L, "文案", "画面", "台词",
+                "data/projects/p7/scene_1.png", "", "");
+        Map<String, Object> payload = new HashMap<>(editedShot(11L, "文案", "画面", "台词", shot));
+        payload.put("imagePath", "data/projects/other/foreign.png");
+        when(projectRepository.findById(7L)).thenReturn(Optional.of(project));
+        when(storyboardRepository.findByProjectIdOrderBySceneNo(7L)).thenReturn(List.of(shot));
+
+        assertThrows(IllegalArgumentException.class, () -> projectService().saveShots(7L, List.of(payload)));
+    }
+
     @Mock ProjectRepository projectRepository;
     @Mock StoryboardRepository storyboardRepository;
     @Mock JobRepository jobRepository;
@@ -42,6 +64,7 @@ class WorkbenchProjectServiceTest {
     @Mock WenlvAIProvider wenlvAIProvider;
     @Mock DemoStoryboardService demoStoryboardService;
     @Mock WorkbenchMediaOptionsService mediaOptionsService;
+    @Mock AssetCatalogService assetCatalogService;
 
     @Test
     void mapsStage2V2ShotsAndCandidateImageIntoWorkbench() throws Exception {
@@ -55,7 +78,7 @@ class WorkbenchProjectServiceTest {
         WorkbenchProjectService service = new WorkbenchProjectService(
                 projectRepository, storyboardRepository, jobRepository,
                 complianceRecordRepository, wenlvAIProvider, demoStoryboardService,
-                ragAssets, mediaOptionsService, false);
+                ragAssets, assetCatalogService, mediaOptionsService, new SafetyService(), false);
 
         Project project = new Project();
         project.setId(7L);
@@ -93,6 +116,7 @@ class WorkbenchProjectServiceTest {
         assertEquals("游船划过。", saved.get(1).getCopywriting());
         assertEquals("晨雾初起。||Mist rises.", saved.get(0).getSubtitle());
         assertEquals("轻柔", saved.get(0).getEmotion());
+        assertEquals("古筝与轻柔弦乐", saved.get(0).getBgmStyle());
         assertEquals(8, saved.get(0).getDuration());
         assertEquals(candidateImage.toString(), saved.get(0).getImagePath());
         assertTrue(String.valueOf(ragAssets.toPublicUrl(candidateImage.toString()).get("url"))
@@ -225,7 +249,7 @@ class WorkbenchProjectServiceTest {
     private WorkbenchProjectService projectService() {
         return new WorkbenchProjectService(projectRepository, storyboardRepository, jobRepository,
                 complianceRecordRepository, wenlvAIProvider, demoStoryboardService,
-                ragAssetLibraryService(), mediaOptionsService, false);
+                ragAssetLibraryService(), assetCatalogService, mediaOptionsService, new SafetyService(), false);
     }
 
     private RagAssetLibraryService ragAssetLibraryService() {
@@ -281,6 +305,7 @@ class WorkbenchProjectServiceTest {
         shot.setSubtitleZh(subtitleZh);
         shot.setSubtitleEn(subtitleEn);
         shot.setEmotion(emotion);
+        shot.setBgmStyle("古筝与轻柔弦乐");
         shot.setDurationSeconds(duration);
         shot.setTransition("dissolve");
         shot.setCandidateImages(List.of(candidate));

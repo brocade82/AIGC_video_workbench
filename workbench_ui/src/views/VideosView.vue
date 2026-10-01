@@ -4,7 +4,6 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CaretRight, Delete, Download, Film, Headset, VideoPlay } from '@element-plus/icons-vue'
 import { useTaskStore } from '@/stores/tasks'
-import { useComplianceStore } from '@/stores/compliance'
 import SceneThumb from '@/components/SceneThumb.vue'
 import { downloadBlob, exportDemoVideo } from '@/utils/demoVideo'
 import { downloadVideo, openLocalVideo } from '@/api/modules'
@@ -13,7 +12,6 @@ import type { GenerateTask } from '@/types'
 
 const router = useRouter()
 const taskStore = useTaskStore()
-const complianceStore = useComplianceStore()
 const exporting = ref<string | null>(null)
 const localPlaying = ref<string | null>(null)
 const previewing = ref<string | null>(null)
@@ -78,7 +76,6 @@ async function playLocal(task: GenerateTask) {
   try {
     const result = await openLocalVideo(task.projectId)
     ElMessage.success(result.message || '已调用本机播放器')
-    complianceStore.addLog(`任务 ${task.id} 已调用本机播放器打开成片`)
   } catch {
     ElMessage.error('本机播放失败，可先下载 MP4 后手动打开')
   } finally {
@@ -93,12 +90,10 @@ async function download(task: GenerateTask) {
     if (taskStore.backendReady && task.projectId) {
       const response = await downloadVideo(task.projectId)
       downloadBlob(response.data as Blob, `${task.id}.mp4`)
-      complianceStore.addLog(`任务 ${task.id} MP4 成片已下载导出`)
       ElMessage.success('MP4 成片已开始下载')
     } else {
       const blob = await exportDemoVideo(task)
       downloadBlob(blob, `${task.id}-demo.webm`)
-      complianceStore.addLog(`任务 ${task.id} 演示成片已导出（WebM）`)
       ElMessage.success('演示成片已导出（WebM，接入后端后导出 MP4）')
     }
   } catch {
@@ -146,7 +141,7 @@ async function removeVideo(task: GenerateTask) {
         <div v-for="(video, index) in videos" :key="video.id" class="video-item">
           <button class="video-cover" type="button" :aria-label="`预览 ${video.title}`" @click="openBrowserPreview(video.id)">
             <img v-if="video.shots[0]?.imageUrl" :src="video.shots[0].imageUrl" class="cover-img" alt="" />
-            <SceneThumb v-else :scene-key="coverKey(video)" :payload="video.shots[0]?.watermark?.payload" show-badge />
+            <SceneThumb v-else :scene-key="coverKey(video)" />
             <span class="duration-badge">{{ formatDuration(video.params.duration) }}</span>
             <span class="play-overlay">
               <el-icon><VideoPlay /></el-icon>

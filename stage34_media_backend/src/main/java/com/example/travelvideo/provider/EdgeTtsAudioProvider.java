@@ -30,10 +30,7 @@ public class EdgeTtsAudioProvider {
         return generateVoice(text, emotion, outputPath, null);
     }
 
-    /**
-     * 按分镜目标时长预估 Edge TTS 语速，并结合情绪微调音调。
-     * 最终时长仍由 VideoService 用 atempo 做受控校准，避免台词被截断。
-     */
+    /** 旁白过长时适度加速；短旁白保持自然语速，剩余镜头时间保留原声。 */
     public String generateVoice(
             String text,
             String emotion,
@@ -114,7 +111,7 @@ public class EdgeTtsAudioProvider {
             double estimatedSeconds = Math.max(0.8, speechUnits(text) / 4.6);
             timingRate = (estimatedSeconds / targetDurationSeconds - 1.0) * 100.0;
         }
-        int ratePercent = (int) Math.round(clamp(timingRate + emotionRate, -12, 22));
+        int ratePercent = (int) Math.round(clamp(Math.max(0, timingRate) + emotionRate, 0, 22));
         int boundedPitch = (int) Math.round(clamp(pitchHz, -4, 4));
         return new SpeechStyle(formatSigned(ratePercent) + "%", formatSigned(boundedPitch) + "Hz");
     }

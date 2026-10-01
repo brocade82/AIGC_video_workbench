@@ -1,0 +1,95 @@
+package com.example.travelvideo.service;
+
+import com.example.travelvideo.entity.Asset;
+import com.example.travelvideo.entity.AssetUsage;
+import com.example.travelvideo.repository.AssetRepository;
+import com.example.travelvideo.repository.AssetUsageRepository;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class AssetCatalogServiceTest {
+    private Path root;
+
+    @BeforeEach
+    void prepare() throws Exception {
+        root = Files.createTempDirectory(Path.of("target").toAbsolutePath().normalize(), "asset-catalog-");
+    }
+
+    @AfterEach
+    void cleanup() throws Exception {
+        Path target = Path.of("target").toAbsolutePath().normalize();
+        if (root == null || !root.normalize().startsWith(target)) return;
+        List<Path> files;
+        try (var walk = Files.walk(root)) {
+            files = walk.sorted(Comparator.reverseOrder()).toList();
+        }
+        for (Path file : files) Files.deleteIfExists(file);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void includesAllRagImagesAndUploadsInCountsAndRecent() throws Exception {
+        Path scenic = Files.createDirectories(root.resolve("rag/scenic"));
+        for (int i = 0; i < 501; i++) {
+            Files.writeString(scenic.resolve("image_" + i + ".png"), "image");
+        }
+        Path uploaded = Files.writeString(root.resolve("uploaded.png"), "uploaded");
+        Asset asset = new Asset();
+        asset.setId(7L);
+        asset.setName("uploaded.png");
+        asset.setType("image");
+        asset.setFilePath(uploaded.toString());
+        asset.setLicenseStatus("AUTHORIZED");
+        asset.setUploadedAt(LocalDateTime.of(2026, 9, 27, 10, 0));
+        AssetUsage used = new AssetUsage();
+        used.setAssetKey("rag:scenic/image_0.png");
+        used.setLastUsedAt(LocalDateTime.of(2026, 9, 27, 11, 0));
+
+        AssetRepository assets = mock(AssetRepository.class);
+        AssetUsageRepository usage = mock(AssetUsageRepository.class);
+        when(assets.findAll()).thenReturn(List.of(asset));
+        when(usage.findAll()).thenReturn(List.of(used));
+        when(assets.findById(7L)).thenReturn(Optional.of(asset));
+        AssetCatalogService service = new AssetCatalogService(assets, usage,
+                new RagAssetLibraryService(root.resolve("rag").toString()));
+
+        Map<String, Object> firstPage = service.catalog(0, 100, "", "", false);
+        Map<String, Long> counts = (Map<String, Long>) firstPage.get("counts");
+        assertEquals(502L, counts.get("image"));
+        assertEquals(1L, counts.get("authorized"));
+        assertEquals(502, firstPage.get("total"));
+        assertEquals(2, ((List<?>) service.catalog(5, 100, "", "", false).get("items")).size());
+
+        Map<String, Object> recent = service.catalog(0, 40, "", "", true);
+        assertEquals(2, recent.get("total"));
+        List<Map<String, Object>> recentItems = (List<Map<String, Object>>) recent.get("items");
+        assertEquals("rag:scenic/image_0.png", recentItems.get(0).get("id"));
+        assertEquals("7", recentItems.get(1).get("id"));
+        assertEquals(List.of(asset), service.requireAuthorizedImages(List.of(7L)));
+        assertThrows(IllegalArgumentException.class, () -> service.requireReviewedImages(List.of(7L)));
+        asset.setProof("LIC-BE-12345");
+        assertThrows(IllegalArgumentException.class, () -> service.requireReviewedImages(List.of(7L)));
+        assertEquals(1, service.catalog(0, 40, "image", "LEGACY", false).get("total"));
+        asset.setProof("verified-document-123");
+        assertEquals(List.of(asset), service.requireReviewedImages(List.of(7L)));
+        assertEquals(1, service.catalog(0, 40, "image", "REVIEWED", false).get("total"));
+        assertEquals(0, service.catalog(0, 40, "image", "LEGACY", false).get("total"));
+
+        asset.setLicenseStatus("BLOCKED");
+        assertThrows(IllegalArgumentException.class, () -> service.requireAuthorizedImages(List.of(7L)));
+    }
+}

@@ -5,9 +5,7 @@ import org.springframework.stereotype.Service;
 import java.util.HashMap;
 import java.util.Map;
 
-/**
- * 素材授权校验：官方渠道自动通过，缺凭证进入待审核，命中未授权词直接受限。
- */
+/** 上传来源仅供审核参考，不能作为有效授权凭证。 */
 @Service
 public class AssetLicenseService {
 
@@ -27,20 +25,8 @@ public class AssetLicenseService {
             }
         }
 
-        String[] officialWords = {"官方", "文旅局", "博物馆", "景区", "剧院", "广电", "政府", "浙江文旅", "rag"};
-        for (String word : officialWords) {
-            if (actualSource.contains(word)) {
-                result.put("status", "AUTHORIZED");
-                result.put("reason", "来源为“" + word + "”授权渠道，凭证有效");
-                result.put("owner", "AIGC 文旅项目组");
-                result.put("scope", "竞赛演示与非商业教学使用");
-                result.put("proof", "LIC-BE-" + (System.currentTimeMillis() % 100000));
-                return result;
-            }
-        }
-
         result.put("status", "PENDING");
-        result.put("reason", "已登记版权审核队列，请补充授权凭证");
+        result.put("reason", "来源已登记，需审核真实授权凭证");
         result.put("owner", "用户上传");
         result.put("scope", "待版权审核");
         result.put("proof", "");

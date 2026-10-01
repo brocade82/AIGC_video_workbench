@@ -3,7 +3,6 @@ package com.example.travelvideo.service;
 import com.example.travelvideo.entity.Job;
 import com.example.travelvideo.entity.Project;
 import com.example.travelvideo.entity.Storyboard;
-import com.example.travelvideo.provider.EdgeTtsAudioProvider;
 import com.example.travelvideo.provider.ImageProvider;
 import com.example.travelvideo.provider.MusicProvider;
 import com.example.travelvideo.repository.JobRepository;
@@ -31,7 +30,7 @@ public class AssetGenerationPipelineService {
     private final AssetGenerationService assetGenerationService;
     private final VideoService videoService;
     private final ImageProvider imageProvider;
-    private final EdgeTtsAudioProvider edgeTtsAudioProvider;
+    private final WorkbenchVoiceService voiceService;
     private final MusicProvider musicProvider;
     private final FileValidationService fileValidationService;
     private final JobRepository jobRepository;
@@ -42,7 +41,7 @@ public class AssetGenerationPipelineService {
             AssetGenerationService assetGenerationService,
             VideoService videoService,
             @Qualifier("baiduImageProvider") ImageProvider imageProvider,
-            EdgeTtsAudioProvider edgeTtsAudioProvider,
+            WorkbenchVoiceService voiceService,
             @Qualifier("musicGenMusicProvider") MusicProvider musicProvider,
             FileValidationService fileValidationService,
             JobRepository jobRepository,
@@ -52,7 +51,7 @@ public class AssetGenerationPipelineService {
         this.assetGenerationService = assetGenerationService;
         this.videoService = videoService;
         this.imageProvider = imageProvider;
-        this.edgeTtsAudioProvider = edgeTtsAudioProvider;
+        this.voiceService = voiceService;
         this.musicProvider = musicProvider;
         this.fileValidationService = fileValidationService;
         this.jobRepository = jobRepository;
@@ -163,10 +162,13 @@ public class AssetGenerationPipelineService {
                 }
 
                 String audioDir = "./data/audio/project_" + projectId;
-                String voicePath = Paths.get(audioDir, "voice_scene_" + storyboard.getSceneNo() + ".wav").toString();
+                String voicePath = voiceService.generatedPath(
+                        project, Paths.get(audioDir), storyboard.getSceneNo()).toString();
 
                 try {
-                    String generatedPath = edgeTtsAudioProvider.generateVoice(narration, emotion, voicePath);
+                    String generatedPath = voiceService.generateVoice(project, narration, emotion,
+                            voicePath, storyboard.getDuration() == null
+                                    ? null : storyboard.getDuration().doubleValue());
 
                     // 验证生成的音频文件
                     fileValidationService.validateAudioFile(generatedPath);

@@ -15,6 +15,11 @@ export async function probeBackend() {
   }
 }
 
+export async function fetchSystemStatus() {
+  const response = await http.get<{ status: string; service: string; ffmpegAvailable: boolean; textEngineOnline: boolean; projects: number }>('/workbench/system/status')
+  return response.data
+}
+
 export async function fetchOptions() {
   const response = await http.get<{ data: any }>('/workbench/options')
   return response.data.data
@@ -114,8 +119,25 @@ export async function fetchAssets() {
   return response.data
 }
 
-export async function updateAssetLicense(id: number | string, status: string) {
-  const response = await http.put<any>(`/assets/${id}/license`, { status })
+export interface AssetCatalogQuery {
+  page?: number
+  size?: number
+  type?: string
+  license?: string
+  recent?: boolean
+}
+
+export async function fetchAssetCatalog(query: AssetCatalogQuery = {}) {
+  const response = await http.get<{
+    items: any[]
+    total: number
+    counts: { image: number; audio: number; video: number; authorized: number; reviewed: number; legacy: number; pending: number; blocked: number }
+  }>('/assets/catalog', { params: query })
+  return response.data
+}
+
+export async function updateAssetLicense(id: number | string, review: { status: string; proof?: string; owner?: string; scope?: string }, token: string) {
+  const response = await http.put<any>(`/assets/${id}/license`, review, { headers: { 'X-Review-Token': token } })
   return response.data
 }
 
@@ -154,6 +176,11 @@ export async function fetchComplianceRecords() {
   return response.data
 }
 
+export async function fetchComplianceSummary() {
+  const response = await http.get<{ watermarkRecords: number; safetyChecks: number; licenseChecks: number; auditRecords: number }>('/compliance/summary')
+  return response.data
+}
+
 export async function fetchLibraryImages(query: string, scenic: string) {
   const params = new URLSearchParams({ limit: '200', category: 'scenic' })
   if (query) params.set('q', query)
@@ -164,5 +191,10 @@ export async function fetchLibraryImages(query: string, scenic: string) {
 
 export async function useLibraryAsset(storyboardId: string | number, url: string) {
   const response = await http.post<any>(`/workbench/storyboards/${storyboardId}/library-asset`, { url })
+  return response.data
+}
+
+export async function useAuthorizedAsset(storyboardId: string | number, assetId: string | number) {
+  const response = await http.post<any>(`/workbench/storyboards/${storyboardId}/asset`, { assetId: Number(assetId) })
   return response.data
 }

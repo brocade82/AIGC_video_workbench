@@ -1,6 +1,8 @@
 package com.example.travelvideo.service;
 
 import com.example.travelvideo.config.MiniMaxAIConfigProperties;
+import com.example.travelvideo.config.ComfyUiConfigProperties;
+import com.example.travelvideo.config.XfyunTtsConfigProperties;
 import com.example.travelvideo.entity.Project;
 import org.junit.jupiter.api.Test;
 
@@ -17,27 +19,49 @@ class WorkbenchMediaOptionsServiceTest {
     @Test
     void unconfiguredServicesCannotBeSelected() {
         MiniMaxAIConfigProperties config = new MiniMaxAIConfigProperties();
-        WorkbenchMediaOptionsService service = new WorkbenchMediaOptionsService(config, "api");
+        WorkbenchMediaOptionsService service = new WorkbenchMediaOptionsService(
+                config, new ComfyUiConfigProperties(), new XfyunTtsConfigProperties(), "api", List.of());
 
         assertEquals(WorkbenchMediaOptionsService.LOCAL, service.validateVideo(null));
         assertEquals(WorkbenchMediaOptionsService.EDGE, service.validateVoice(null));
+        assertEquals(WorkbenchMediaOptionsService.NO_MUSIC, service.validateMusic(null));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.validateMusic(WorkbenchMediaOptionsService.FUTURE_MUSIC));
         assertThrows(IllegalArgumentException.class,
                 () -> service.validateVoice(WorkbenchMediaOptionsService.FUTURE_VOICE));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.validateVoice(WorkbenchMediaOptionsService.XFYUN));
         assertThrows(IllegalArgumentException.class,
                 () -> service.validateVideo(WorkbenchMediaOptionsService.FUTURE_VIDEO));
         assertThrows(IllegalArgumentException.class,
                 () -> service.validateVideo(WorkbenchMediaOptionsService.MINIMAX));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.validateVideo("comfyui-local"));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.validateVideo(WorkbenchMediaOptionsService.COMFYUI_CLOUD));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.validateVideo(WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW));
 
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> videos = (List<Map<String, Object>>) service.options().get("videoProviders");
+        assertEquals(List.of(WorkbenchMediaOptionsService.LOCAL, WorkbenchMediaOptionsService.MINIMAX,
+                WorkbenchMediaOptionsService.COMFYUI_CLOUD, WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW),
+                videos.stream().map(option -> (String) option.get("id")).toList());
         assertFalse((Boolean) videos.get(1).get("available"));
+        assertFalse((Boolean) videos.get(2).get("available"));
+        assertFalse((Boolean) videos.get(3).get("available"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> music = (List<Map<String, Object>>) service.options().get("musicProviders");
+        assertTrue((Boolean) music.get(0).get("available"));
+        assertFalse((Boolean) music.get(1).get("available"));
     }
 
     @Test
     void savedChoiceIsUsedEvenWhenGlobalDefaultDiffers() {
         MiniMaxAIConfigProperties config = new MiniMaxAIConfigProperties();
         config.setApiKey("configured-for-unit-test");
-        WorkbenchMediaOptionsService service = new WorkbenchMediaOptionsService(config, "api");
+        WorkbenchMediaOptionsService service = new WorkbenchMediaOptionsService(
+                config, new ComfyUiConfigProperties(), new XfyunTtsConfigProperties(), "api", List.of());
         Project project = new Project();
         project.setVoiceProvider(WorkbenchMediaOptionsService.EDGE);
         project.setVideoProvider(WorkbenchMediaOptionsService.LOCAL);
@@ -48,5 +72,65 @@ class WorkbenchMediaOptionsServiceTest {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> videos = (List<Map<String, Object>>) service.options().get("videoProviders");
         assertTrue((Boolean) videos.get(1).get("available"));
+    }
+
+    @Test
+    void cloudComfyUiBecomesSelectableAfterAddressIsConfigured() {
+        ComfyUiConfigProperties comfyui = new ComfyUiConfigProperties();
+        comfyui.setCloudBaseUrl("http://127.0.0.1:8189");
+        WorkbenchMediaOptionsService service = new WorkbenchMediaOptionsService(
+                new MiniMaxAIConfigProperties(), comfyui, new XfyunTtsConfigProperties(), "api", List.of());
+
+        assertEquals(WorkbenchMediaOptionsService.COMFYUI_CLOUD,
+                service.validateVideo(WorkbenchMediaOptionsService.COMFYUI_CLOUD));
+        assertTrue(service.isGeneratedVideo(WorkbenchMediaOptionsService.COMFYUI_CLOUD));
+        assertFalse(service.isGeneratedVideo("comfyui-local"));
+        assertFalse(service.isGeneratedVideo(WorkbenchMediaOptionsService.LOCAL));
+    }
+
+    @Test
+    void oldAndNewComfyUiInstancesKeepSeparateSavedChoices() {
+        ComfyUiConfigProperties comfyui = new ComfyUiConfigProperties();
+        comfyui.setCloudBaseUrl("http://127.0.0.1:18189");
+        comfyui.setNewCloudBaseUrl("http://127.0.0.1:18190");
+        WorkbenchMediaOptionsService service = new WorkbenchMediaOptionsService(
+                new MiniMaxAIConfigProperties(), comfyui, new XfyunTtsConfigProperties(), "api", List.of());
+        Project oldProject = new Project();
+        oldProject.setVideoProvider(WorkbenchMediaOptionsService.COMFYUI_CLOUD);
+        Project newProject = new Project();
+        newProject.setVideoProvider(WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW);
+
+        assertEquals(WorkbenchMediaOptionsService.COMFYUI_CLOUD, service.videoForProject(oldProject));
+        assertEquals(WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW, service.videoForProject(newProject));
+        assertTrue(service.isGeneratedVideo(WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> videos = (List<Map<String, Object>>) service.options().get("videoProviders");
+        assertTrue((Boolean) videos.get(2).get("available"));
+        assertTrue((Boolean) videos.get(3).get("available"));
+
+        comfyui.setCloudBaseUrl("");
+        assertThrows(IllegalArgumentException.class, () -> service.videoForProject(oldProject));
+        assertEquals(WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW, service.videoForProject(newProject));
+    }
+
+    @Test
+    void xfyunBecomesSelectableOnlyWithAllCredentials() {
+        XfyunTtsConfigProperties xfyun = new XfyunTtsConfigProperties();
+        xfyun.setAppId("test-app");
+        xfyun.setApiKey("test-key");
+        WorkbenchMediaOptionsService service = new WorkbenchMediaOptionsService(
+                new MiniMaxAIConfigProperties(), new ComfyUiConfigProperties(), xfyun, "api", List.of());
+        assertThrows(IllegalArgumentException.class,
+                () -> service.validateVoice(WorkbenchMediaOptionsService.XFYUN));
+
+        xfyun.setApiSecret("test-secret");
+        assertEquals(WorkbenchMediaOptionsService.XFYUN,
+                service.validateVoice(WorkbenchMediaOptionsService.XFYUN));
+        Project project = new Project();
+        project.setVoiceProvider(WorkbenchMediaOptionsService.XFYUN);
+        assertEquals(WorkbenchMediaOptionsService.XFYUN, service.voiceForProject(project));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> voices = (List<Map<String, Object>>) service.options().get("voiceProviders");
+        assertTrue((Boolean) voices.get(1).get("available"));
     }
 }

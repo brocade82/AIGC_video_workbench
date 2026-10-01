@@ -6,11 +6,9 @@ import { CircleCheck, CircleClose, Film, List, VideoPlay } from '@element-plus/i
 import { useTaskStore } from '@/stores/tasks'
 import StatusTag from '@/components/StatusTag.vue'
 import StatCard from '@/components/StatCard.vue'
-import { useComplianceStore } from '@/stores/compliance'
 
 const router = useRouter()
 const taskStore = useTaskStore()
-const complianceStore = useComplianceStore()
 const keyword = ref('')
 const statusFilter = ref('')
 
@@ -34,7 +32,6 @@ function goDetail(id: string) {
 
 function retry(id: string) {
   taskStore.retryTask(id)
-  complianceStore.addLog(`任务 ${id} 手动重试`)
   ElMessage.success('已重新排队')
 }
 

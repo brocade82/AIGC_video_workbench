@@ -12,9 +12,10 @@ import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.multipart.MultipartFile;
 
 import java.awt.Desktop;
 import java.io.File;
@@ -38,8 +39,11 @@ public class WorkbenchController {
     private final WorkbenchMediaGenerationService mediaGenerationService;
     private final RealMediaGenerationService realMediaGenerationService;
     private final WorkbenchMediaOptionsService mediaOptionsService;
+    private final WorkbenchMusicService musicService;
     private final VideoService videoService;
     private final RagAssetLibraryService ragAssetLibraryService;
+    private final AssetCatalogService assetCatalogService;
+    private final SafetyService safetyService;
     private final FfmpegLocatorService ffmpegLocatorService;
     private final WenlvAIProvider wenlvAIProvider;
 
@@ -53,7 +57,10 @@ public class WorkbenchController {
             FfmpegLocatorService ffmpegLocatorService,
             WenlvAIProvider wenlvAIProvider,
             RealMediaGenerationService realMediaGenerationService,
-            WorkbenchMediaOptionsService mediaOptionsService) {
+            WorkbenchMediaOptionsService mediaOptionsService,
+            WorkbenchMusicService musicService,
+            AssetCatalogService assetCatalogService,
+            SafetyService safetyService) {
         this.projectRepository = projectRepository;
         this.jobRepository = jobRepository;
         this.projectService = projectService;
@@ -64,6 +71,9 @@ public class WorkbenchController {
         this.wenlvAIProvider = wenlvAIProvider;
         this.realMediaGenerationService = realMediaGenerationService;
         this.mediaOptionsService = mediaOptionsService;
+        this.musicService = musicService;
+        this.assetCatalogService = assetCatalogService;
+        this.safetyService = safetyService;
     }
 
     @GetMapping("/media-options")
@@ -78,6 +88,19 @@ public class WorkbenchController {
 
     @PostMapping("/projects")
     public Map<String, Object> createProject(@RequestBody WorkbenchCreateRequest request) {
+        safetyService.requireSafe("项目标题", request.getTitle(), false);
+        safetyService.requireSafe("城市", request.getCity(), false);
+        safetyService.requireSafe("目的地", request.getDestination(), false);
+        safetyService.requireSafe("景区", request.getScenicSpot(), false);
+        safetyService.requireSafe("用户输入", request.getCustomMaterials(), false);
+        safetyService.requireSafe("项目主题", request.getTheme(), false);
+        safetyService.requireSafe("目标受众", request.getTargetAudience(), false);
+        safetyService.requireSafe("视频风格", request.getVideoStyle(), false);
+        safetyService.requireSafe("项目说明", request.getDescription(), false);
+        safetyService.requireSafe("背景音乐提示词", request.getMusicPrompt(), false);
+        List<Long> selectedAssetIds = request.getSelectedAssetIds() == null
+                ? List.of() : request.getSelectedAssetIds().stream().distinct().toList();
+        assetCatalogService.requireReviewedImages(selectedAssetIds);
         Project project = new Project();
         project.setTitle(emptyToNull(request.getTitle()));
         project.setDestination(first(request.getDestination(), request.getCity()));
@@ -89,7 +112,10 @@ public class WorkbenchController {
         project.setDuration(request.getDuration());
         project.setVoiceProvider(mediaOptionsService.validateVoice(request.getVoiceProvider()));
         project.setVideoProvider(mediaOptionsService.validateVideo(request.getVideoProvider()));
+        project.setMusicProvider(mediaOptionsService.validateMusic(request.getMusicProvider()));
+        project.setMusicPrompt(emptyToNull(request.getMusicPrompt()));
         project.setCustomMaterials(request.getCustomMaterials());
+        project.setSelectedAssetIds(new ArrayList<>(selectedAssetIds));
         project.setDescription(request.getDescription());
         project.setStatus("CREATED");
 
@@ -124,13 +150,18 @@ public class WorkbenchController {
         return projectService.updateStoryboard(storyboardId, patch);
     }
 
-    @PostMapping(value = "/storyboards/{storyboardId}/replacement", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public Map<String, Object> replaceStoryboardMedia(
-            @PathVariable Long storyboardId,
-            @RequestParam("type") String type,
-            @RequestParam("file") MultipartFile file,
-            @RequestParam(value = "source", required = false) String source) throws Exception {
-        return projectService.replaceStoryboardMedia(storyboardId, type, file, source);
+    @PostMapping("/storyboards/{storyboardId}/replacement")
+    public void replaceStoryboardMedia(@PathVariable Long storyboardId) {
+        throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "直接上传替换已关闭；请先上传素材库并审核，再按素材 ID 替换");
+    }
+
+    @PostMapping("/storyboards/{storyboardId}/asset")
+    public Map<String, Object> useAuthorizedAsset(@PathVariable Long storyboardId,
+                                                    @RequestBody Map<String, Long> body) throws Exception {
+        Long assetId = body.get("assetId");
+        if (assetId == null) throw new IllegalArgumentException("缺少素材 ID");
+        return projectService.replaceStoryboardWithAuthorizedAsset(storyboardId, assetId);
     }
 
     @PutMapping("/projects/{projectId}/storyboards")
@@ -160,14 +191,17 @@ public class WorkbenchController {
 
     @PostMapping("/projects/{projectId}/generate-media")
     public Job generateMedia(@PathVariable Long projectId) {
+        projectService.requireSafeProject(projectId);
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
+        assetCatalogService.requireAuthorizedImages(project.getSelectedAssetIds());
         mediaOptionsService.voiceForProject(project);
         String videoProvider = mediaOptionsService.videoForProject(project);
+        mediaOptionsService.musicForProject(project);
         Job job = newJob(projectId, "WORKBENCH_MEDIA");
         jobRepository.save(job);
-        if (WorkbenchMediaOptionsService.MINIMAX.equals(videoProvider)) {
-            realMediaGenerationService.generateFullMedia(projectId, job.getId());
+        if (mediaOptionsService.isGeneratedVideo(videoProvider)) {
+            realMediaGenerationService.generateFullMedia(projectId, job.getId(), videoProvider);
         } else {
             mediaGenerationService.generateForProject(projectId, job.getId());
         }
@@ -176,10 +210,12 @@ public class WorkbenchController {
 
     @PostMapping("/projects/{projectId}/render")
     public Job render(@PathVariable Long projectId) {
+        projectService.requireSafeProject(projectId);
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
         projectService.requireExistingMedia(projectId,
-                WorkbenchMediaOptionsService.MINIMAX.equals(project.getVideoProvider()));
+                mediaOptionsService.isGeneratedVideo(project.getVideoProvider()));
+        musicService.requireExisting(project);
         Job job = newJob(projectId, "WORKBENCH_VIDEO_RENDER");
         jobRepository.save(job);
         videoService.render(projectId, job.getId());
@@ -340,7 +376,10 @@ public class WorkbenchController {
         private String duration;
         private String voiceProvider;
         private String videoProvider;
+        private String musicProvider;
+        private String musicPrompt;
         private String customMaterials;
+        private List<Long> selectedAssetIds = new ArrayList<>();
         private String description;
         private boolean generateScript = true;
         private List<Map<String, Object>> storyboards = new ArrayList<>();

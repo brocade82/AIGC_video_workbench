@@ -1,0 +1,138 @@
+package com.example.travelvideo.service;
+
+import com.example.travelvideo.entity.Project;
+import com.example.travelvideo.entity.Storyboard;
+import com.example.travelvideo.provider.WorkbenchMusicProvider;
+import com.example.travelvideo.repository.ProjectRepository;
+import com.example.travelvideo.repository.StoryboardRepository;
+import org.springframework.stereotype.Service;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+
+/** 生成并缓存项目级背景音乐；无平台适配器时仅支持“无背景音乐”。 */
+@Service
+public class WorkbenchMusicService {
+    private final WorkbenchMediaOptionsService options;
+    private final ProjectRepository projectRepository;
+    private final StoryboardRepository storyboardRepository;
+    private final FileValidationService fileValidationService;
+
+    public WorkbenchMusicService(WorkbenchMediaOptionsService options,
+                                 ProjectRepository projectRepository,
+                                 StoryboardRepository storyboardRepository,
+                                 FileValidationService fileValidationService) {
+        this.options = options;
+        this.projectRepository = projectRepository;
+        this.storyboardRepository = storyboardRepository;
+        this.fileValidationService = fileValidationService;
+    }
+
+    public void prepare(Project project, List<Storyboard> shots, Path projectDir) throws Exception {
+        String selected = options.musicForProject(project);
+        if (WorkbenchMediaOptionsService.NO_MUSIC.equals(selected)) {
+            project.setMusicPath(null);
+            project.setMusicFingerprint(null);
+            for (Storyboard shot : shots) shot.setMusicPath(null);
+            projectRepository.save(project);
+            storyboardRepository.saveAll(shots);
+            return;
+        }
+
+        String fingerprint = fingerprint(selected, prompt(project, shots), duration(project, shots));
+        if (Objects.equals(fingerprint, project.getMusicFingerprint())
+                && validMusic(project.getMusicPath())) {
+            attach(shots, project.getMusicPath());
+            return;
+        }
+
+        WorkbenchMusicProvider provider = options.musicProvider(selected);
+        Files.createDirectories(projectDir);
+        Path destination = projectDir.resolve("background_music.wav").toAbsolutePath().normalize();
+        Path staging = projectDir.resolve("background_music_" + UUID.randomUUID() + ".wav")
+                .toAbsolutePath().normalize();
+        try {
+            provider.generate(prompt(project, shots), duration(project, shots), staging);
+            fileValidationService.validateAudioFile(staging.toString());
+            Files.move(staging, destination, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(staging);
+        }
+
+        project.setMusicPath(destination.toString());
+        project.setMusicFingerprint(fingerprint);
+        if (Boolean.TRUE.equals(project.getResultVideoReady())) project.setRenderOutdated(true);
+        projectRepository.save(project);
+        attach(shots, destination.toString());
+    }
+
+    /** “仅重新合成”不得触发平台调用，也不得把过期音轨当成当前素材。 */
+    public void requireExisting(Project project) {
+        String selected = project.getMusicProvider();
+        if (selected == null || selected.isBlank()
+                || WorkbenchMediaOptionsService.NO_MUSIC.equals(selected)) return;
+        List<Storyboard> shots = storyboardRepository.findByProjectIdOrderBySceneNo(project.getId());
+        String expected = fingerprint(selected, prompt(project, shots), duration(project, shots));
+        if (!Objects.equals(expected, project.getMusicFingerprint())
+                || !validMusic(project.getMusicPath())) {
+            throw new IllegalArgumentException("背景音乐待生成，请选择按修改重新生成并成片");
+        }
+    }
+
+    private void attach(List<Storyboard> shots, String path) {
+        for (Storyboard shot : shots) shot.setMusicPath(path);
+        storyboardRepository.saveAll(shots);
+    }
+
+    private boolean validMusic(String path) {
+        if (path == null || path.isBlank()) return false;
+        try {
+            if (!Files.isRegularFile(Path.of(path))) return false;
+            fileValidationService.validateAudioFile(path);
+            return true;
+        } catch (IOException | IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private String prompt(Project project, List<Storyboard> shots) {
+        String base = project.getMusicPrompt();
+        if (base == null || base.isBlank()) {
+            base = shots.stream().map(Storyboard::getBgmStyle)
+                    .filter(value -> value != null && !value.isBlank())
+                    .findFirst().orElse(project.getVideoStyle());
+        }
+        if (base == null || base.isBlank()) base = "舒缓器乐";
+        return base.trim() + "。纯器乐，无人声，适合作为旁白背景。";
+    }
+
+    private int duration(Project project, List<Storyboard> shots) {
+        String target = project.getDuration();
+        if (target != null) {
+            if (target.equalsIgnoreCase("3min")) return 180;
+            if (target.matches("\\d+s")) return Integer.parseInt(target.substring(0, target.length() - 1));
+        }
+        return Math.max(1, shots.stream().map(Storyboard::getDuration)
+                .filter(Objects::nonNull).mapToInt(value -> Math.max(0, value)).sum());
+    }
+
+    private String fingerprint(String provider, String prompt, int duration) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = digest.digest((provider + "\n" + prompt + "\n" + duration)
+                    .getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(bytes);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("当前环境不支持 SHA-256", e);
+        }
+    }
+}

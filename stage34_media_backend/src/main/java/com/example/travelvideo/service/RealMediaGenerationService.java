@@ -4,7 +4,7 @@ import com.example.travelvideo.entity.Job;
 import com.example.travelvideo.entity.Project;
 import com.example.travelvideo.entity.Storyboard;
 import com.example.travelvideo.provider.MiniMaxImageToVideoProvider;
-import com.example.travelvideo.provider.EdgeTtsAudioProvider;
+import com.example.travelvideo.provider.ComfyUiImageToVideoProvider;
 import com.example.travelvideo.repository.JobRepository;
 import com.example.travelvideo.repository.ProjectRepository;
 import com.example.travelvideo.repository.StoryboardRepository;
@@ -28,43 +28,52 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Stage3/4 API 媒体链路：已选图片或本地 RAG 实拍图 -> MiniMax H3 图生视频
- * -> Edge TTS -> FFmpeg 合成。不调用文生图 API。
+ * Stage3/4 媒体链路：已选图片或本地 RAG 实拍图 -> MiniMax API 或云端 ComfyUI 图生视频
+ * -> 所选配音服务 -> FFmpeg 合成。不调用文生图 API。
  */
 @Service
 @Slf4j
 public class RealMediaGenerationService {
 
     private final MiniMaxImageToVideoProvider imageToVideoProvider;
-    private final EdgeTtsAudioProvider edgeTtsAudioProvider;
+    private final ComfyUiImageToVideoProvider comfyUiImageToVideoProvider;
+    private final WorkbenchVoiceService voiceService;
     private final RagAssetLibraryService ragAssetLibraryService;
+    private final AssetCatalogService assetCatalogService;
     private final FileValidationService fileValidationService;
     private final VideoService videoService;
     private final JobRepository jobRepository;
     private final ProjectRepository projectRepository;
     private final StoryboardRepository storyboardRepository;
+    private final WorkbenchMusicService musicService;
 
     public RealMediaGenerationService(
             MiniMaxImageToVideoProvider imageToVideoProvider,
-            EdgeTtsAudioProvider edgeTtsAudioProvider,
+            ComfyUiImageToVideoProvider comfyUiImageToVideoProvider,
+            WorkbenchVoiceService voiceService,
             RagAssetLibraryService ragAssetLibraryService,
+            AssetCatalogService assetCatalogService,
             FileValidationService fileValidationService,
             VideoService videoService,
             JobRepository jobRepository,
             ProjectRepository projectRepository,
-            StoryboardRepository storyboardRepository) {
+            StoryboardRepository storyboardRepository,
+            WorkbenchMusicService musicService) {
         this.imageToVideoProvider = imageToVideoProvider;
-        this.edgeTtsAudioProvider = edgeTtsAudioProvider;
+        this.comfyUiImageToVideoProvider = comfyUiImageToVideoProvider;
+        this.voiceService = voiceService;
         this.ragAssetLibraryService = ragAssetLibraryService;
+        this.assetCatalogService = assetCatalogService;
         this.fileValidationService = fileValidationService;
         this.videoService = videoService;
         this.jobRepository = jobRepository;
         this.projectRepository = projectRepository;
         this.storyboardRepository = storyboardRepository;
+        this.musicService = musicService;
     }
 
     @Async
-    public void generateFullMedia(Long projectId, Long jobId) {
+    public void generateFullMedia(Long projectId, Long jobId, String videoProvider) {
         Job job = jobRepository.findById(jobId).orElseThrow();
         try {
             Project project = projectRepository.findById(projectId)
@@ -76,7 +85,11 @@ public class RealMediaGenerationService {
 
             Path base = Paths.get("data", "projects", "p" + projectId).toAbsolutePath().normalize();
             Files.createDirectories(base);
-            update(job, 3, "Stage3/4 开始：本地 RAG 图片 + MiniMax H3 图生视频 + Edge TTS");
+            String providerLabel = WorkbenchMediaOptionsService.MINIMAX.equals(videoProvider)
+                    ? "MiniMax API" : WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW.equals(videoProvider)
+                    ? "新 ComfyUI 实例" : "旧 ComfyUI 实例";
+            update(job, 3, "Stage3/4 开始：本地 RAG 图片 + " + providerLabel
+                    + " 图生视频 + " + voiceService.label(project));
 
             int total = scenes.size();
             int done = 0;
@@ -96,30 +109,38 @@ public class RealMediaGenerationService {
                 if (emotion == null || emotion.isBlank()) {
                     emotion = "温暖";
                 }
-                Path voicePath = usableMediaPath(scene.getVoicePath(), 1024,
-                        base.resolve("scene_" + scene.getSceneNo() + "_voice.wav"));
+                Path expectedVoice = voiceService.generatedPath(project, base, scene.getSceneNo());
+                Path existingVoice = existingMediaPath(scene.getVoicePath(), 1024);
+                if (voiceService.isOtherGeneratedVoice(existingVoice, expectedVoice, scene.getSceneNo())) {
+                    existingVoice = null;
+                }
+                Path voicePath = existingVoice == null ? null
+                        : usableMediaPath(existingVoice.toString(), 1024, expectedVoice);
                 if (voicePath == null) {
-                    voicePath = base.resolve("scene_" + scene.getSceneNo() + "_voice.wav");
-                    edgeTtsAudioProvider.generateVoice(
-                            narration, emotion, voicePath.toString(),
+                    voicePath = expectedVoice;
+                    voiceService.generateVoice(project, narration, emotion, voicePath.toString(),
                             scene.getDuration() == null ? null : scene.getDuration().doubleValue());
                 }
                 fileValidationService.validateAudioFile(voicePath.toString());
                 scene.setVoicePath(voicePath.toString());
-                scene.setMusicPath(null);
                 storyboardRepository.save(scene);
                 update(job, progress(done, total, 20, 40),
-                        "Edge TTS 配音完成 " + (done + 1) + "/" + total);
+                        voiceService.label(project) + " 配音完成 " + (done + 1) + "/" + total);
 
                 Path videoPath = usableMediaPath(scene.getVideoPath(), 10 * 1024,
                         base.resolve("scene_" + scene.getSceneNo() + "_api.mp4"));
                 if (videoPath == null) {
                     videoPath = base.resolve("scene_" + scene.getSceneNo() + "_api.mp4");
-                    imageToVideoProvider.generate(
-                            imagePath,
-                            buildVideoPrompt(project, scene),
-                            scene.getDuration(),
-                            videoPath);
+                    if (WorkbenchMediaOptionsService.MINIMAX.equals(videoProvider)) {
+                        imageToVideoProvider.generate(imagePath, buildVideoPrompt(project, scene),
+                                scene.getDuration(), videoPath);
+                    } else if (WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW.equals(videoProvider)) {
+                        comfyUiImageToVideoProvider.generateNew(
+                                imagePath, buildVideoPrompt(project, scene), scene.getDuration(), videoPath);
+                    } else {
+                        comfyUiImageToVideoProvider.generate(
+                                imagePath, buildVideoPrompt(project, scene), scene.getDuration(), videoPath);
+                    }
                 }
                 fileValidationService.validateVideoFile(videoPath.toString());
                 scene.setVideoPath(videoPath.toString());
@@ -127,14 +148,16 @@ public class RealMediaGenerationService {
 
                 done++;
                 update(job, progress(done, total, 40, 90),
-                        "MiniMax 图生视频完成 " + done + "/" + total);
+                        providerLabel + " 图生视频完成 " + done + "/" + total);
             }
 
+            update(job, 90, "准备项目背景音乐");
+            musicService.prepare(project, scenes, base);
             project.setStatus("MEDIA_READY");
             project.setUpdatedAt(LocalDateTime.now());
             projectRepository.save(project);
 
-            update(job, 92, "API 视频片段完成，正在合并 Edge 配音与字幕");
+            update(job, 92, "API 视频片段完成，正在合并配音与字幕");
             videoService.render(projectId, jobId);
         } catch (Exception e) {
             log.error("Stage3/4 API 媒体生成失败 projectId={}", projectId, e);
@@ -184,6 +207,7 @@ public class RealMediaGenerationService {
             Path source = ragAssetLibraryService.resolveAsset(relative);
             try {
                 writeVideoFrame(source, target);
+                assetCatalogService.markRagUsed(relative);
                 log.info("分镜 {} 从本地 RAG 素材库选图：{}", scene.getSceneNo(), relative);
                 return target;
             } catch (IOException e) {

@@ -59,10 +59,10 @@ function paramsFrom(project: any): GenerateParams {
     duration: durationSeconds(project.duration),
     voiceProvider: project.voiceProvider || 'edge',
     videoProvider: project.videoProvider || 'local',
+    musicProvider: project.musicProvider || 'none',
+    musicPrompt: project.musicPrompt || '',
     dialogue: project.customMaterials || '',
-    customAssets: [],
-    styleLock: true,
-    copyrightEnabled: true
+    customAssets: (project.selectedAssetIds || []).map(String)
   }
 }
 
@@ -75,7 +75,7 @@ function shotFromRemote(remote: any, task: GenerateTask): StoryboardShot {
     visual: remote.visualPrompt || '',
     voiceover: remote.narration || '',
     subtitle: remote.subtitle || remote.narration || '',
-    music: remote.musicPath ? '项目音轨' : '国风弦乐',
+    music: remote.bgmStyle || '',
     emotion: remote.emotion || '温暖',
     duration: remote.duration || 5,
     sceneKey: sceneKeyFor(scene),
@@ -87,22 +87,7 @@ function shotFromRemote(remote: any, task: GenerateTask): StoryboardShot {
     videoPath: remote.videoPath || '',
     voicePath: remote.voicePath || '',
     musicPath: remote.musicPath || '',
-    styleLock: true,
     audioSync: Boolean(remote.voicePath || remote.musicPath),
-    watermark: {
-      payload: `ZJTV|P${task.projectId ?? ''}|S${String(remote.sceneNo).padStart(2, '0')}`,
-      digest: '',
-      algorithm: 'LSB-PIXEL',
-      embeddedAt: '',
-      verified: Boolean(remote.imagePath)
-    },
-    license: {
-      status: 'authorized',
-      source: 'AIGC 系统生成 / 浙江文旅 RAG',
-      owner: 'AIGC 文旅项目组',
-      scope: '竞赛演示与非商业教学使用',
-      proof: ''
-    },
     safety: []
   }
 }
@@ -206,7 +191,10 @@ export const useTaskStore = defineStore('tasks', () => {
       duration: durationLabel(params.duration),
       voiceProvider: params.voiceProvider,
       videoProvider: params.videoProvider,
+      musicProvider: params.musicProvider,
+      musicPrompt: params.musicPrompt || '',
       customMaterials: params.dialogue || '',
+      selectedAssetIds: params.customAssets.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0),
       generateScript: true
     }
     const detail = await createProject(payload)
@@ -367,6 +355,7 @@ export const useTaskStore = defineStore('tasks', () => {
       subtitle: shot.voiceover !== task.shots.find((item) => item.id === shot.id)?.voiceover
         ? shot.voiceover : (shot.subtitle || shot.voiceover),
       emotion: shot.emotion || '温暖',
+      bgmStyle: shot.music || '',
       duration: shot.duration || 5,
       imagePath: shot.imagePath || '',
       videoPath: shot.videoPath || '',
@@ -407,6 +396,7 @@ export const useTaskStore = defineStore('tasks', () => {
         narration: shot.voiceover,
         subtitle: shot.voiceover,
         emotion: shot.emotion,
+        bgmStyle: shot.music,
         duration: shot.duration,
         imagePath: shot.imagePath || null,
         voicePath: shot.voicePath || null,

@@ -10,6 +10,13 @@ import java.util.Map;
 @Service
 public class SafetyService {
 
+    public void requireSafe(String field, String text, boolean visual) {
+        List<Map<String, String>> findings = visual ? checkVisualPrompt(text) : checkTextDetailed(text);
+        if (findings.stream().anyMatch(item -> "high".equals(item.get("severity")))) {
+            throw new IllegalArgumentException(field + "包含禁止生成的内容，请修改后重试");
+        }
+    }
+
     private final String[] blockedWords = {
             "赌博", "诈骗", "毒品", "暴恐", "色情", "爆炸物"
     };

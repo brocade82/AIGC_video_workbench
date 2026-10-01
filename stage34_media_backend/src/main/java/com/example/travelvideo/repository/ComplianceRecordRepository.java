@@ -7,4 +7,5 @@ import java.util.List;
 public interface ComplianceRecordRepository extends JpaRepository<ComplianceRecord, Long> {
     List<ComplianceRecord> findTop30ByOrderByIdDesc();
     List<ComplianceRecord> findByProjectIdOrderByIdDesc(Long projectId);
+    long countByRecordType(String recordType);
 }

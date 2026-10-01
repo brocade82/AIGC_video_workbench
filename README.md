@@ -9,6 +9,8 @@
 
 工作台前端已使用 **Vue 3 + TypeScript + Vite + Element Plus + Pinia + Vue Router** 重写，源码位于 `workbench_ui/`，生产构建由 Java 后端直接托管。
 
+背景音乐的当前可用选项和后续平台 API 接入方法见 [背景音乐模块说明](docs/背景音乐模块.md)。
+
 ```bash
 cd workbench_ui
 pnpm install
@@ -27,7 +29,7 @@ http://127.0.0.1:8081
 后端以 `demo` profile 启动，使用 H2 文件数据库和本地演示生成器。页面内置杭州西湖、丽水云和梯田两个样例，可直接：
 
 1. 进入“分镜工作台”编辑旁白、画面描述、字幕、景别、时长；
-2. 点击“生成素材”等待画面/配音/配乐完成；
+2. 点击“生成素材”等待画面和配音完成；背景音乐平台尚未接入，默认不生成配乐；
 3. 点击“合成成片”得到 MP4，并在“成片”页在线预览和下载；
 4. 在“合规”页测试隐形水印嵌入/验证、文本安全检测并查看审计记录。
 
@@ -54,12 +56,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run-demo.ps1
 ```
 
 ```powershell
-# 在项目根目录复制 .env.example 为 .env，填写 LLM_API_KEY 和 MINIMAX_API_KEY
+# 在项目根目录复制 .env.example 为 .env，填写 LLM_API_KEY 和所选图生视频服务的配置
 cd stage34_media_backend
 java -jar target\travel-video-backend-0.0.1-SNAPSHOT.jar
 ```
 
-非 `demo` 模式默认使用 `workbench.media-mode=api`。系统优先使用分镜已选图片；未选择时按景区与分镜文本从本地浙江文旅 RAG 素材库检索并复制图片，然后调用 MiniMax H3 V2 首帧生视频 API（默认 768P、自适应比例）。生成视频中的原生音轨不会进入最终成片，旁白继续使用 Edge TTS。
+非 `demo` 模式默认使用 `workbench.media-mode=api`。系统优先使用分镜已选图片；未选择时按景区与分镜文本从本地浙江文旅 RAG 素材库检索并复制图片，然后按新建项目时选定的服务调用 MiniMax 开放平台 API 或云端 ComfyUI 图生视频。MiniMax 开放平台默认使用 768P、自适应比例。生成视频中的原生音轨不会进入最终成片，旁白继续使用 Edge TTS。
 
 ### MiniMax 图生视频配置
 
@@ -103,6 +105,23 @@ GET  {task.content.url}
 
 首次启动会自动建表，详见 [docs/MySQL完整模式准备.md](docs/MySQL完整模式准备.md)。
 
+### 云端自部署 ComfyUI 图生视频
+
+工作台“视频生成服务”提供两个图生视频模型选项：“MiniMax 网页 API（图生视频）”使用上面的 MiniMax 开放平台密钥；“自部署模型（云端 ComfyUI）”调用你的云服务器上的 MiniMax H3 工作流。“图片合成（无模型）”是直接使用素材图片的演示选项，不调用图生视频模型。阶段二的文案与配图流程、阶段三四的 Edge TTS 配音和 FFmpeg 合成沿用现有流程。
+
+云端选项使用项目内的 [H3 API 工作流](stage34_media_backend/src/main/resources/comfyui/minimax_h3_i2v_api.json)：上传分镜首帧、提交 `/prompt`、等待 `/history/{prompt_id}`，再从 `/view` 下载 MP4。工作流按本机 `E:\ComfyUI_windows_portable\ComfyUI\models` 中的模型文件名配置，实际计算在云端 ComfyUI 完成；本机无需启动 ComfyUI。云端还需具备相同的模型文件、节点和可运行工作流。
+
+云端 ComfyUI 的地址确定后，在项目根目录 `.env` 中填写服务根地址（含实际端口），例如 `http://云服务器可访问地址:8188`：
+
+```properties
+COMFYUI_CLOUD_BASE_URL=http://云服务器可访问地址:8188
+COMFYUI_CLOUD_API_KEY=
+```
+
+先从运行 Java 后端的电脑检查 `http://云服务器可访问地址:8188/system_stats` 能否访问，再重启 Java 后端。如果通过 SSH 隧道连接，可将云端 `8188` 转发到本机 `8189`，此时填写 `http://127.0.0.1:8189`；这个本机地址仅是通往云端的转发入口，不会使用本机模型。DBCLOUD 的管理页面地址不是 ComfyUI 服务地址。云端地址留空时，界面会禁用自部署模型选项。
+
+若云端模型文件名或节点版本不同，请把云端可运行的 API 格式工作流导出到本机，并通过 `COMFYUI_WORKFLOW=file:///D:/path/to/workflow_api.json` 指定；工作流需保留动态输入节点 ID `114`（LoadImage）、`104`（MiniMaxH3ImageToVideo）、`15`（RandomNoise）和输出节点 ID `92`（SaveVideo）。修改 `.env` 后重启 Java 后端。
+
 ## 接入完整阶段二 RAG + LLM
 
 完整链路默认会先调用阶段二 `http://127.0.0.1:8080`；非 `demo` 模式下阶段二不可用会直接报错。
@@ -121,17 +140,17 @@ python -m venv .venv
 
 - 生成配置：填写浙江文旅短视频需求后，自动生成分镜并合成 MP4
 - 分镜工作台：时间线在线预览、镜头级文案/旁白/字幕/画面描述手动编辑、镜头前后移、重新生成分镜
-- 素材替换：打开浙江文旅 RAG 图片素材库，选择后复制到项目并更新镜头
-- 素材授权：上传文件自动执行授权校验，官方渠道授权、无凭证进入待审核、侵权/受限素材直接拦截
-- 版权水印：AI 画面生成后自动写入 LSB 隐形溯源水印；合规页支持手动嵌入与验证
-- 内容安全：文本敏感词、画面提示词结构化检测，风险级别与处理建议联动展示
+- 素材替换：分镜可按已审核的上传图片 ID 替换画面；本地 RAG 图片来源仍需单独核验
+- 素材授权：新上传文件默认待审核；合规中心需审核令牌、真实凭证索引、权利人和使用范围才能标记授权。来源文字不能作为凭证。
+- 版权水印：合规中心由后端统一生成和读取 PNG LSB 格式标记；仅检测格式不能证明权属。MP4 当前保存旁路水印清单，未嵌入不可见水印。
+- 内容安全：后端在工作台项目、分镜及媒体生成入口拦截高风险文本和画面提示词；当前没有图像像素审核服务。
 - 视频合成：修复音频采样率与时长对齐、修复 FFmpeg 子进程输出死锁，最终输出 1280x720 H.264 + AAC MP4，并生成水印清单
 - 数据与预览：`/data/**` 提供生成素材静态访问，`/rag-assets/**` 提供浙江文旅及 Pexels 本地图片素材库
 
 默认 MySQL 完整模式已切换为预期主链路：
 
 ```text
-Vue 输入 → Stage2 文本 RAG+LLM 分镜 → Stage2 图片向量匹配 → Stage34 采用首选本地图片 → MiniMax H3 首帧生视频 → Edge TTS → FFmpeg 合并配音/双语字幕 → Vue 成片
+Vue 输入 → Stage2 文本 RAG+LLM 分镜 → Stage2 图片向量匹配 → Stage34 采用首选本地图片 → 所选 MiniMax API/云端 ComfyUI 图生视频 → Edge TTS → FFmpeg 合并配音/双语字幕 → Vue 成片
 ```
 
 Stage2 不可用时完整模式会明确报错，不再静默使用本地演示分镜；只有 `demo` profile 才允许本地演示兜底。
@@ -145,13 +164,21 @@ Stage2 不可用时完整模式会明确报错，不再静默使用本地演示�
 | GET | `/api/workbench/projects/{id}` | 项目/分镜/任务/合规详情 |
 | PUT | `/api/workbench/projects/{id}/storyboards` | 保存分镜顺序与编辑 |
 | PUT | `/api/workbench/storyboards/{id}` | 保存单个镜头 |
-| POST | `/api/workbench/projects/{id}/generate-media` | API 素材生成（本地图片检索+MiniMax 图生视频+Edge 配音） |
+| POST | `/api/workbench/storyboards/{id}/asset` | 选用已审核的上传图片替换画面 |
+| POST | `/api/workbench/storyboards/{id}/replacement` | 旧版直接上传替换已停用，返回 409；请先上传素材库并审核 |
+| POST | `/api/workbench/projects/{id}/generate-media` | 素材生成（本地图片检索 + 所选图生视频服务 + Edge 配音） |
 | POST | `/api/workbench/projects/{id}/render` | FFmpeg 合成 MP4 |
 | GET | `/api/workbench/jobs/{id}` | 查询任务 |
 | GET | `/api/workbench/library/images` | RAG 图片素材库 |
-| POST | `/api/assets` | 素材上传与授权校验 |
+| POST | `/api/assets` | 上传素材并登记来源，新素材默认待审核 |
+| PUT | `/api/assets/{id}/license` | 提交审核令牌、授权凭证和状态 |
+| GET | `/api/compliance/summary` | 合规记录统计 |
 | POST | `/api/compliance/watermark/embed` | 水印嵌入 |
 | POST | `/api/compliance/watermark/verify` | 水印验证 |
 | POST | `/api/compliance/safety/text` | 文本安全检测 |
 
 阶段二原有 `/api/generate`、`/api/options` 等接口仍保留在 `stage2_text_engine`。
+
+### 素材审核配置
+
+在项目根目录 `.env` 中填写 `WORKBENCH_REVIEW_TOKEN`，重启阶段三四后端。合规中心审核时输入该令牌；页面只在本次提交时保存在内存，不会写入浏览器存储。令牌留空时，后端拒绝所有授权状态修改。管理员需核验原始授权文件后，填写可回查的凭证编号、权利人和使用范围。既有 `LIC-BE-*` 凭证是旧逻辑生成的占位编号，应人工复核；本次不会自动修改旧素材状态，旧项目生成仍可沿用，新项目选材会拒绝此类占位凭证。当前令牌只提供单一审核权限，不等同于账号登录或角色权限系统。

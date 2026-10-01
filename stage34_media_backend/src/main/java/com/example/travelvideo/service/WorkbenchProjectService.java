@@ -2,6 +2,7 @@ package com.example.travelvideo.service;
 
 import com.example.travelvideo.dto.GenerateResponseDto;
 import com.example.travelvideo.entity.ComplianceRecord;
+import com.example.travelvideo.entity.Asset;
 import com.example.travelvideo.entity.Job;
 import com.example.travelvideo.entity.Project;
 import com.example.travelvideo.entity.Storyboard;
@@ -16,15 +17,11 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.multipart.MultipartFile;
-
-import javax.imageio.ImageIO;
-import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.time.LocalDateTime;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -50,7 +47,9 @@ public class WorkbenchProjectService {
     private final WenlvAIProvider wenlvAIProvider;
     private final DemoStoryboardService demoStoryboardService;
     private final RagAssetLibraryService ragAssetLibraryService;
+    private final AssetCatalogService assetCatalogService;
     private final WorkbenchMediaOptionsService mediaOptionsService;
+    private final SafetyService safetyService;
     private final boolean scriptFallback;
 
     public WorkbenchProjectService(
@@ -61,7 +60,9 @@ public class WorkbenchProjectService {
             WenlvAIProvider wenlvAIProvider,
             DemoStoryboardService demoStoryboardService,
             RagAssetLibraryService ragAssetLibraryService,
+            AssetCatalogService assetCatalogService,
             WorkbenchMediaOptionsService mediaOptionsService,
+            SafetyService safetyService,
             @Value("${workbench.script-fallback:true}") boolean scriptFallback) {
         this.projectRepository = projectRepository;
         this.storyboardRepository = storyboardRepository;
@@ -70,7 +71,9 @@ public class WorkbenchProjectService {
         this.wenlvAIProvider = wenlvAIProvider;
         this.demoStoryboardService = demoStoryboardService;
         this.ragAssetLibraryService = ragAssetLibraryService;
+        this.assetCatalogService = assetCatalogService;
         this.mediaOptionsService = mediaOptionsService;
+        this.safetyService = safetyService;
         this.scriptFallback = scriptFallback;
     }
 
@@ -202,6 +205,7 @@ public class WorkbenchProjectService {
             shotViews.add(shotView(project, storyboard));
         }
         item.put("storyboards", shotViews);
+        item.put("selectedAssetIds", project.getSelectedAssetIds());
         item.put("jobs", jobRepository.findByProjectIdOrderByIdDesc(projectId));
         item.put("compliance", complianceRecordRepository.findByProjectIdOrderByIdDesc(projectId));
         return item;
@@ -262,6 +266,8 @@ public class WorkbenchProjectService {
             project.setDescription(buildDemoDescription(project));
         }
 
+        safetyService.requireSafe("生成文案", project.getDescription(), false);
+        for (Storyboard shot : generated) validateShot(shot);
         List<Storyboard> existing = storyboardRepository.findByProjectIdOrderBySceneNo(projectId);
         if (!existing.isEmpty()) {
             storyboardRepository.deleteAll(existing);
@@ -288,6 +294,7 @@ public class WorkbenchProjectService {
             shot.setSceneType(shot.getSceneType() == null ? "中景" : shot.getSceneType());
             shot.setTransition(shot.getTransition() == null ? "切" : shot.getTransition());
         }
+        applySelectedImages(project, generated);
         storyboardRepository.saveAll(generated);
 
         project.setStatus("SCRIPT_READY");
@@ -302,8 +309,37 @@ public class WorkbenchProjectService {
         return project;
     }
 
+    private void applySelectedImages(Project project, List<Storyboard> shots) {
+        if (project.getSelectedAssetIds() == null || project.getSelectedAssetIds().isEmpty() || shots.isEmpty()) return;
+        List<Asset> selected = assetCatalogService.requireAuthorizedImages(project.getSelectedAssetIds());
+        if (selected.isEmpty()) return;
+        Path projectDir = Paths.get("data", "projects", "p" + project.getId()).toAbsolutePath().normalize();
+        try {
+            Files.createDirectories(projectDir);
+            for (int i = 0; i < shots.size(); i++) {
+                Asset asset = selected.get(i % selected.size());
+                Path source = Path.of(asset.getFilePath()).toAbsolutePath().normalize();
+                String name = source.getFileName().toString();
+                int dot = name.lastIndexOf('.');
+                String extension = dot < 0 ? ".png" : name.substring(dot).toLowerCase(Locale.ROOT);
+                Path target = projectDir.resolve("selected_asset_" + asset.getId() + "_scene_" + (i + 1) + extension);
+                Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+                shots.get(i).setImagePath(target.toString());
+                assetCatalogService.markUploadedUsed(asset.getId());
+            }
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("复制自定义图片到项目失败: " + e.getMessage(), e);
+        }
+    }
+
     @Transactional
     public Project saveShots(Long projectId, List<Map<String, Object>> shots) {
+        for (Map<String, Object> raw : shots) {
+            safetyService.requireSafe("分镜文案", String.valueOf(raw.getOrDefault("copywriting", "")), false);
+            safetyService.requireSafe("分镜台词", String.valueOf(raw.getOrDefault("narration", "")), false);
+            safetyService.requireSafe("分镜字幕", String.valueOf(raw.getOrDefault("subtitle", "")), false);
+            safetyService.requireSafe("画面提示词", String.valueOf(raw.getOrDefault("visualPrompt", "")), true);
+        }
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
         List<Storyboard> existing = storyboardRepository.findByProjectIdOrderBySceneNo(projectId);
@@ -333,14 +369,15 @@ public class WorkbenchProjectService {
             shot.setNarration(str(raw.get("narration"), ""));
             shot.setSubtitle(str(raw.get("subtitle"), str(raw.get("narration"), "")));
             shot.setEmotion(str(raw.get("emotion"), emotionFor(project.getVideoStyle(), index)));
+            if (raw.containsKey("bgmStyle")) shot.setBgmStyle(str(raw.get("bgmStyle"), ""));
             shot.setDuration(intValue(raw.get("duration"), 4));
             if (shot.getDuration() == null || shot.getDuration() <= 0) {
                 shot.setDuration(4);
             }
-            shot.setImagePath(str(raw.get("imagePath"), ""));
-            shot.setVideoPath(str(raw.get("videoPath"), ""));
-            shot.setVoicePath(str(raw.get("voicePath"), ""));
-            shot.setMusicPath(str(raw.get("musicPath"), ""));
+            shot.setImagePath(unchangedMediaPath(raw, "imagePath", shot.getImagePath()));
+            shot.setVideoPath(unchangedMediaPath(raw, "videoPath", shot.getVideoPath()));
+            shot.setVoicePath(unchangedMediaPath(raw, "voicePath", shot.getVoicePath()));
+            shot.setMusicPath(unchangedMediaPath(raw, "musicPath", shot.getMusicPath()));
             invalidateDerivedMedia(shot, before);
             contentChanged |= before == null || !before.equals(SourceState.from(shot));
             result.add(shot);
@@ -369,8 +406,16 @@ public class WorkbenchProjectService {
 
     @Transactional
     public Storyboard updateStoryboard(Long storyboardId, Storyboard patch) {
+        if (patch.getCopywriting() != null) safetyService.requireSafe("分镜文案", patch.getCopywriting(), false);
+        if (patch.getNarration() != null) safetyService.requireSafe("分镜台词", patch.getNarration(), false);
+        if (patch.getSubtitle() != null) safetyService.requireSafe("分镜字幕", patch.getSubtitle(), false);
+        if (patch.getVisualPrompt() != null) safetyService.requireSafe("画面提示词", patch.getVisualPrompt(), true);
         Storyboard shot = storyboardRepository.findById(storyboardId)
                 .orElseThrow(() -> new IllegalArgumentException("分镜不存在: " + storyboardId));
+        requireUnchangedMediaPath("imagePath", shot.getImagePath(), patch.getImagePath());
+        requireUnchangedMediaPath("videoPath", shot.getVideoPath(), patch.getVideoPath());
+        requireUnchangedMediaPath("voicePath", shot.getVoicePath(), patch.getVoicePath());
+        requireUnchangedMediaPath("musicPath", shot.getMusicPath(), patch.getMusicPath());
         SourceState before = SourceState.from(shot);
         if (patch.getSceneNo() != null) shot.setSceneNo(patch.getSceneNo());
         if (patch.getSceneType() != null) shot.setSceneType(patch.getSceneType());
@@ -382,6 +427,7 @@ public class WorkbenchProjectService {
         if (patch.getNarration() != null) shot.setNarration(patch.getNarration());
         if (patch.getSubtitle() != null) shot.setSubtitle(patch.getSubtitle());
         if (patch.getEmotion() != null) shot.setEmotion(patch.getEmotion());
+        if (patch.getBgmStyle() != null) shot.setBgmStyle(patch.getBgmStyle());
         if (patch.getDuration() != null && patch.getDuration() > 0) shot.setDuration(patch.getDuration());
         if (patch.getImagePath() != null) {
             shot.setImagePath(patch.getImagePath());
@@ -407,6 +453,33 @@ public class WorkbenchProjectService {
             projectRepository.save(project);
         }
         return shot;
+    }
+
+    public void requireSafeProject(Long projectId) {
+        Project project = projectRepository.findById(projectId)
+                .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
+        safetyService.requireSafe("项目说明", project.getDescription(), false);
+        for (Storyboard shot : storyboardRepository.findByProjectIdOrderBySceneNo(projectId)) validateShot(shot);
+    }
+
+    private void validateShot(Storyboard shot) {
+        safetyService.requireSafe("分镜文案", shot.getCopywriting(), false);
+        safetyService.requireSafe("分镜台词", shot.getNarration(), false);
+        safetyService.requireSafe("分镜字幕", shot.getSubtitle(), false);
+        safetyService.requireSafe("画面提示词", shot.getVisualPrompt(), true);
+    }
+
+    private String unchangedMediaPath(Map<String, Object> raw, String key, String existing) {
+        if (!raw.containsKey(key) || raw.get(key) == null) return blankToEmpty(existing);
+        String proposed = String.valueOf(raw.get(key));
+        requireUnchangedMediaPath(key, existing, proposed);
+        return blankToEmpty(existing);
+    }
+
+    private void requireUnchangedMediaPath(String key, String existing, String proposed) {
+        if (proposed != null && !Objects.equals(blankToEmpty(existing), blankToEmpty(proposed))) {
+            throw new IllegalArgumentException(key + " 只能通过已审核素材选择接口修改");
+        }
     }
 
     private void invalidateDerivedMedia(Storyboard shot, SourceState before) {
@@ -439,13 +512,13 @@ public class WorkbenchProjectService {
     }
 
     private record SourceState(Integer sceneNo, String copywriting, String visualPrompt,
-                               String narration, String subtitle, String emotion,
+                               String narration, String subtitle, String emotion, String bgmStyle,
                                Integer duration, String sceneType, String transition,
                                String imagePath, String videoPath, String voicePath, String musicPath) {
         static SourceState from(Storyboard shot) {
             return new SourceState(shot.getSceneNo(), empty(shot.getCopywriting()),
                     empty(shot.getVisualPrompt()), empty(shot.getNarration()),
-                    empty(shot.getSubtitle()), empty(shot.getEmotion()), shot.getDuration(),
+                    empty(shot.getSubtitle()), empty(shot.getEmotion()), empty(shot.getBgmStyle()), shot.getDuration(),
                     empty(shot.getSceneType()), empty(shot.getTransition()),
                     empty(shot.getImagePath()), empty(shot.getVideoPath()),
                     empty(shot.getVoicePath()), empty(shot.getMusicPath()));
@@ -472,6 +545,7 @@ public class WorkbenchProjectService {
         project.setUpdatedAt(LocalDateTime.now());
         if (Boolean.TRUE.equals(project.getResultVideoReady())) project.setRenderOutdated(true);
         projectRepository.save(project);
+        assetCatalogService.markRagUsed(relativePath);
         saveCompliance("LICENSE", project.getId(), shot.getSceneNo(), relativePath, "",
                 "已从浙江文旅 RAG 素材库替换画面");
         Map<String, Object> result = new LinkedHashMap<>();
@@ -482,71 +556,32 @@ public class WorkbenchProjectService {
     }
 
     @Transactional
-    public Map<String, Object> replaceStoryboardMedia(
-            Long storyboardId, String type, MultipartFile file, String source) throws Exception {
+    public Map<String, Object> replaceStoryboardWithAuthorizedAsset(Long storyboardId, Long assetId) throws Exception {
+        Asset asset = assetCatalogService.requireReviewedImages(List.of(assetId)).get(0);
         Storyboard shot = storyboardRepository.findById(storyboardId)
                 .orElseThrow(() -> new IllegalArgumentException("分镜不存在: " + storyboardId));
         Project project = shot.getProject() == null ? null : projectRepository.findById(shot.getProject().getId()).orElse(null);
-        if (project == null) {
-            throw new IllegalArgumentException("分镜缺少项目信息");
-        }
-        if (file == null || file.isEmpty()) {
-            throw new IllegalArgumentException("上传文件不能为空");
-        }
+        if (project == null) throw new IllegalArgumentException("分镜缺少项目信息");
 
-        String kind = type == null ? "" : type.toLowerCase(Locale.ROOT);
-        if (!"image".equals(kind) && !"voice".equals(kind)) {
-            throw new IllegalArgumentException("type 仅支持 image 或 voice");
-        }
-
-        java.nio.file.Path dir = java.nio.file.Paths.get("data", "projects", "p" + project.getId())
-                .toAbsolutePath().normalize();
-        java.nio.file.Files.createDirectories(dir);
-        String sceneName = "scene_" + shot.getSceneNo() + "_custom_" + kind + "_" + System.currentTimeMillis();
-        Map<String, Object> result = new LinkedHashMap<>();
-
-        if ("image".equals(kind)) {
-            BufferedImage image = ImageIO.read(new ByteArrayInputStream(file.getBytes()));
-            if (image == null) {
-                throw new IllegalArgumentException("图片无法解析，请上传 PNG/JPG/WebP 等图片");
-            }
-            java.nio.file.Path target = dir.resolve(sceneName + ".png");
-            ImageIO.write(image, "png", target.toFile());
-            shot.setImagePath(target.toString());
-            shot.setVideoPath(null);
-            result.put("imageUrl", publicUrl(target.toString()));
-            result.put("imagePath", target.toString());
-        } else {
-            String ext = extension(file.getOriginalFilename());
-            java.nio.file.Path target = dir.resolve(sceneName + "." + ext);
-            try (java.io.InputStream input = file.getInputStream()) {
-                java.nio.file.Files.copy(input, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            }
-            shot.setVoicePath(target.toString());
-            result.put("voiceUrl", publicUrl(target.toString()));
-            result.put("voicePath", target.toString());
-        }
-
+        Path source = Path.of(asset.getFilePath()).toAbsolutePath().normalize();
+        String name = source.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        String extension = dot < 0 ? ".png" : name.substring(dot).toLowerCase(Locale.ROOT);
+        Path dir = Paths.get("data", "projects", "p" + project.getId()).toAbsolutePath().normalize();
+        Files.createDirectories(dir);
+        Path target = dir.resolve("scene_" + shot.getSceneNo() + "_asset_" + assetId + extension);
+        Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+        shot.setImagePath(target.toString());
+        shot.setVideoPath(null);
         storyboardRepository.save(shot);
         if (Boolean.TRUE.equals(project.getResultVideoReady())) project.setRenderOutdated(true);
         project.setUpdatedAt(LocalDateTime.now());
         projectRepository.save(project);
-        saveCompliance("LICENSE", project.getId(), shot.getSceneNo(), source == null ? "" : source, "",
-                "用户上传替换" + ("image".equals(kind) ? "画面" : "配音") + "素材");
-        result.put("storyboardId", shot.getId());
-        result.put("sceneNo", shot.getSceneNo());
-        result.put("type", kind);
-        return result;
-    }
-
-    private String extension(String filename) {
-        String name = filename == null ? "" : filename;
-        int dot = name.lastIndexOf('.');
-        if (dot < 0 || dot == name.length() - 1) {
-            return "mp3";
-        }
-        String ext = name.substring(dot + 1).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
-        return ext.isBlank() ? "mp3" : ext;
+        assetCatalogService.markUploadedUsed(assetId);
+        saveCompliance("LICENSE", project.getId(), shot.getSceneNo(), "asset:" + assetId, "",
+                "已选用审核通过的上传图片");
+        return Map.of("storyboardId", shot.getId(), "imageUrl", publicUrl(target.toString()),
+                "imagePath", target.toString());
     }
 
     public Map<String, Object> shotView(Project project, Storyboard shot) {
@@ -561,6 +596,7 @@ public class WorkbenchProjectService {
         view.put("narration", shot.getNarration());
         view.put("subtitle", shot.getSubtitle());
         view.put("emotion", shot.getEmotion());
+        view.put("bgmStyle", shot.getBgmStyle());
         view.put("duration", shot.getDuration());
         String imageUrl = publicUrl(shot.getImagePath());
         if (imageUrl.isBlank()) {
@@ -604,6 +640,7 @@ public class WorkbenchProjectService {
             shot.setEmotion(dto.getEmotion() == null || dto.getEmotion().isBlank()
                     ? emotionFor(project.getVideoStyle(), dto.getShotId() == null ? 0 : dto.getShotId() - 1)
                     : dto.getEmotion());
+            shot.setBgmStyle(dto.getBgmStyle());
             shot.setDuration(dto.getDurationSeconds() == null
                     ? parseSeconds(dto.getDuration())
                     : Math.max(2, (int) Math.round(dto.getDurationSeconds())));
@@ -793,6 +830,10 @@ public class WorkbenchProjectService {
                 ? WorkbenchMediaOptionsService.EDGE : project.getVoiceProvider());
         item.put("videoProvider", project.getVideoProvider() == null
                 ? mediaOptionsService.videoForProject(project) : project.getVideoProvider());
+        item.put("musicProvider", project.getMusicProvider() == null
+                ? WorkbenchMediaOptionsService.NO_MUSIC : project.getMusicProvider());
+        item.put("musicPrompt", project.getMusicPrompt());
+        item.put("musicUrl", publicUrl(project.getMusicPath()));
         item.put("customMaterials", project.getCustomMaterials());
         item.put("description", project.getDescription());
         item.put("status", project.getStatus());

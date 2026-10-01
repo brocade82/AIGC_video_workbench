@@ -45,6 +45,10 @@ public class Storyboard {
      */
     private String emotion;
 
+    /** 阶段二给出的当前镜头配乐建议。工作台默认取首条非空建议生成全片音轨。 */
+    @Column(columnDefinition = "TEXT")
+    private String bgmStyle;
+
     /**
      * 字幕
      */
@@ -160,6 +164,14 @@ public class Storyboard {
 
     public void setEmotion(String emotion) {
         this.emotion = emotion;
+    }
+
+    public String getBgmStyle() {
+        return bgmStyle;
+    }
+
+    public void setBgmStyle(String bgmStyle) {
+        this.bgmStyle = bgmStyle;
     }
 
 

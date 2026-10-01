@@ -2,10 +2,8 @@
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { Expand, Film, Fold, List, Lock, MagicStick, Picture, Setting, VideoCamera } from '@element-plus/icons-vue'
-import { useUserStore } from '@/stores/user'
 
 const route = useRoute()
-const userStore = useUserStore()
 const collapsed = ref(false)
 
 const pageTitle = computed(() => (route.meta.title as string) ?? '工作台')
@@ -63,9 +61,8 @@ const activeMenu = computed(() => {
         </button>
         <div class="crumb">{{ pageTitle }}</div>
         <div class="top-right">
-          <span class="quota">配额 {{ userStore.profile.quotaUsed }}%</span>
-          <el-avatar :size="30" class="avatar">{{ userStore.profile.name.slice(0, 1) }}</el-avatar>
-          <span class="user-name">{{ userStore.profile.name }} · {{ userStore.profile.role }}</span>
+          <el-avatar :size="30" class="avatar">工</el-avatar>
+          <span class="user-name">本地工作台</span>
         </div>
       </header>
       <main class="content">
@@ -192,15 +189,6 @@ const activeMenu = computed(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.quota {
-  font-size: 12px;
-  color: var(--muted);
-  background: var(--primary-soft);
-  color: var(--primary);
-  border-radius: 999px;
-  padding: 4px 10px;
 }
 
 .avatar {
