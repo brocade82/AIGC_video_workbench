@@ -31,7 +31,7 @@ public class GenerateRequestDto {
 
     /**
      * 主题
-     * 可选值：["自然风光", "人文历史", "非遗文化", "美食", "综合"]
+     * 可选值：["自然风光", "人文历史", "美食", "综合"]
      */
     @NotBlank(message = "主题不能为空")
     @JsonProperty("theme")

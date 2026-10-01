@@ -5,7 +5,7 @@ import { ElMessage } from 'element-plus'
 import { MagicStick, UploadFilled } from '@element-plus/icons-vue'
 import type { AssetItem, GenerateParams, MediaOptions } from '@/types'
 import { fetchAssetCatalog, fetchMediaOptions } from '@/api/modules'
-import { audiences, cities, intangibleTopics, scenicSites, styles } from '@/utils/mock'
+import { audiences, cities, scenicSites, styles, themes } from '@/utils/mock'
 import { useTaskStore } from '@/stores/tasks'
 import { mapAsset, useAssetStore } from '@/stores/assets'
 import SceneThumb from '@/components/SceneThumb.vue'
@@ -22,11 +22,10 @@ const libraryImages = ref<AssetItem[]>([])
 const libraryPage = ref(1)
 const libraryTotal = ref(0)
 const libraryLoading = ref(false)
-type AssetCategoryKey = 'city' | 'intangible' | 'scenic'
+type AssetCategoryKey = 'city' | 'scenic'
 
 const assetCategories: Array<{ key: AssetCategoryKey; label: string; description: string; options: string[] }> = [
   { key: 'city', label: '城市', description: '城市形象素材', options: cities },
-  { key: 'intangible', label: '非遗文化', description: '非遗主题素材', options: intangibleTopics },
   { key: 'scenic', label: '场景', description: '景区场景素材', options: scenicSites.map((site) => site.name) }
 ]
 
@@ -63,7 +62,6 @@ onMounted(async () => {
 const activeAssetCategory = ref<AssetCategoryKey>('city')
 const selectedAssetValues = reactive<Record<AssetCategoryKey, string>>({
   city: form.city,
-  intangible: '',
   scenic: ''
 })
 const activeAssetCategoryInfo = computed(() => assetCategories.find((item) => item.key === activeAssetCategory.value) ?? assetCategories[0])
@@ -73,7 +71,6 @@ const activeAssetValue = computed({
   set: (value: string) => {
     selectedAssetValues[activeAssetCategory.value] = value
     if (activeAssetCategory.value === 'city') form.city = value
-    if (activeAssetCategory.value === 'intangible') form.theme = value
     if (activeAssetCategory.value === 'scenic') form.scenic = value
   }
 })
@@ -215,7 +212,7 @@ async function submit() {
                   <strong>素材一级分类</strong>
                   <span>先选分类，再选下一级目录</span>
                 </div>
-                <span class="asset-hierarchy-path">city / intangible / scenic</span>
+                <span class="asset-hierarchy-path">city / scenic</span>
               </div>
               <div class="asset-category-tabs" role="tablist" aria-label="素材一级分类">
                 <button
@@ -246,6 +243,11 @@ async function submit() {
                 当前选择：<strong>{{ activeAssetValue || `未选择${activeAssetCategoryInfo.label}目录` }}</strong>
               </div>
             </div>
+            <el-form-item label="视频主题">
+              <el-select v-model="form.theme" placeholder="选择主题">
+                <el-option v-for="theme in themes" :key="theme" :label="theme" :value="theme" />
+              </el-select>
+            </el-form-item>
             <el-form-item label="视频风格">
               <el-select v-model="form.style" placeholder="选择风格">
                 <el-option v-for="style in styles" :key="style" :label="style" :value="style" />

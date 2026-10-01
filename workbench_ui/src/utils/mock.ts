@@ -35,13 +35,7 @@ export const scenicSites: ScenicSite[] = [
   { name: '西溪国家湿地公园', city: '杭州', sceneKey: 'wetland', label: '湿地生态' }
 ]
 
-export const themes = ['自然风光', '人文历史', '非遗文化', '美食', '综合']
-// 与 stage2_text_engine/zj_wenlv_rag/assets/img/intangible 下的一级子目录保持一致。
-export const intangibleTopics = [
-  '东阳木雕', '杭罗织造技艺', '湖笔制作技艺', '金华火腿腌制技艺',
-  '蓝夹缬技艺', '龙泉宝剑锻制技艺', '龙泉青瓷烧制技艺', '瓯塑',
-  '青田石雕', '庆元木拱桥传统营造技艺', '绍兴黄酒酿制技艺', '越剧'
-]
+export const themes = ['自然风光', '人文历史', '美食', '综合']
 export const audiences = ['年轻人', '家庭亲子', '老年人', '游客', '商务']
 export const styles = ['大气磅礴', '唯美抒情', '活泼快剪', '纪实人文', '科技感']
 export const musicStyles = ['轻柔古筝', '空灵氛围', '国风弦乐', '温暖木管', '节奏电子']
@@ -202,7 +196,7 @@ export function seedTasks(): GenerateTask[] {
   const paramsB: GenerateParams = {
     city: '嘉兴',
     scenic: '乌镇',
-    theme: '非遗传承',
+    theme: '人文历史',
     audience: '研学团体',
     style: '国风水墨',
     duration: 45,

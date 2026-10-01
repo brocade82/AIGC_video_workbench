@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Check, Film, Refresh, Switch } from '@element-plus/icons-vue'
+import { Check, Film, Refresh } from '@element-plus/icons-vue'
 import { useTaskStore } from '@/stores/tasks'
 import SceneThumb from '@/components/SceneThumb.vue'
 import StageProgress from '@/components/StageProgress.vue'
@@ -43,9 +43,20 @@ const hasUnsavedChanges = computed(() => editing.value.length !== originalShots.
       || shot.duration !== original.duration || shot.music !== original.music
   }))
 
-const previewPlaying = ref(false)
-const previewProgress = ref(0)
-let previewTimer: number | null = null
+const previewMode = ref<'image' | 'video'>('image')
+const previewPanel = ref<HTMLDivElement | null>(null)
+const videoPreviewFailed = ref(false)
+const selectedShotHasChanges = computed(() => {
+  const shot = selectedShot.value
+  if (!shot) return false
+  const original = originalShots.value.find((item) => item.id === shot.id)
+  return !original || shot.visual !== original.visual || shot.script !== original.script
+    || shot.voiceover !== original.voiceover || shot.emotion !== original.emotion
+    || shot.duration !== original.duration || shot.music !== original.music
+})
+const videoMissingMessage = computed(() => task.value?.params.videoProvider === 'local'
+  ? '当前项目使用图片合成，暂无单镜头视频，可查看图片预览和最终成片。'
+  : '当前镜头视频尚未生成或待更新，请点击“按修改重新生成并成片”。')
 
 function syncEditing() {
   const current = task.value
@@ -69,7 +80,11 @@ watch(
 watch(selectedId, (value) => {
   if (value) taskStore.ensureDetail(value)
 }, { immediate: true })
-watch(selectedShot, stopPreview)
+watch(selectedShot, () => {
+  pausePreviewMedia()
+  videoPreviewFailed.value = false
+})
+watch(previewMode, pausePreviewMedia)
 
 function selectTask(id: string) {
   selectedId.value = id
@@ -152,26 +167,14 @@ async function composeOnly() {
   else ElMessage.error(taskStore.findTask(task.value.id)?.error || '现有素材不完整，无法直接合成')
 }
 
-function togglePreview() {
-  if (!selectedShot.value) return
-  if (previewPlaying.value) {
-    stopPreview()
-    return
-  }
-  previewPlaying.value = true
-  previewProgress.value = 0
-  previewTimer = window.setInterval(() => {
-    const duration = selectedShot.value?.duration ?? 5
-    previewProgress.value += 1 / (duration * 10)
-    if (previewProgress.value >= 1) stopPreview()
-  }, 100)
+function pausePreviewMedia() {
+  previewPanel.value?.querySelectorAll<HTMLMediaElement>('video, audio').forEach(media => media.pause())
 }
 
-function stopPreview() {
-  previewPlaying.value = false
-  if (previewTimer) window.clearInterval(previewTimer)
-  previewTimer = null
-  previewProgress.value = 0
+function onPreviewMediaPlay(event: Event) {
+  previewPanel.value?.querySelectorAll<HTMLMediaElement>('video, audio').forEach(media => {
+    if (media !== event.target) media.pause()
+  })
 }
 
 async function loadAuthorizedImages() {
@@ -213,7 +216,7 @@ async function chooseAuthorizedImage(asset: AssetItem) {
 
 watch(libraryPage, () => { if (imagePickerOpen.value) void loadAuthorizedImages() })
 
-onUnmounted(stopPreview)
+onBeforeUnmount(pausePreviewMedia)
 </script>
 
 <template>
@@ -267,7 +270,8 @@ onUnmounted(stopPreview)
             <SceneThumb v-else :scene-key="shot.sceneKey" class="timeline-thumb" />
             <div class="timeline-meta">
               <span>{{ shot.emotion }} · {{ shot.duration }}s</span>
-              <strong v-if="shot.audioSync">音画同步</strong>
+              <strong v-if="shot.videoUrl">视频已生成</strong>
+              <strong v-else-if="shot.imageUrl">图片就绪</strong>
             </div>
           </button>
         </div>
@@ -321,34 +325,56 @@ onUnmounted(stopPreview)
             </div>
           </div>
 
-          <div class="preview-panel">
-            <div class="preview-screen" @click="togglePreview">
-              <img v-if="selectedShot.imageUrl" :src="selectedShot.imageUrl" class="preview-img" alt="" />
-              <SceneThumb v-else :scene-key="selectedShot.sceneKey" class="preview-scene" />
-              <div class="preview-shade" />
-              <div class="subtitle-line">{{ selectedShot.voiceover || selectedShot.script }}</div>
-              <div class="preview-time">{{ Math.round((previewProgress || 0) * (selectedShot.duration ?? 5) * 10) / 10 }}s</div>
-              <div class="play-btn" :class="{ playing: previewPlaying }">
-                <el-icon><Switch v-if="previewPlaying" /><Check v-else /></el-icon>
-              </div>
+          <div ref="previewPanel" class="preview-panel">
+            <div class="preview-heading">
+              <strong>镜头 {{ selectedShot.seq }} 预览</strong>
+              <el-radio-group v-model="previewMode" size="small" aria-label="预览类型">
+                <el-radio-button value="image">图片预览</el-radio-button>
+                <el-radio-button value="video">视频预览</el-radio-button>
+              </el-radio-group>
             </div>
-            <div class="preview-bar">
-              <div class="preview-progress" :style="{ width: `${(previewProgress || 0) * 100}%` }" />
+            <template v-if="previewMode === 'image'">
+              <div class="preview-screen">
+                <el-image v-if="selectedShot.imageUrl" :key="selectedShot.imageUrl"
+                  :src="selectedShot.imageUrl" :preview-src-list="[selectedShot.imageUrl]"
+                  :alt="`镜头 ${selectedShot.seq} 已保存图片`" fit="contain"
+                  preview-teleported hide-on-click-modal class="preview-img">
+                  <template #error><div class="preview-empty">图片加载失败，请检查素材文件或重新选用图片。</div></template>
+                </el-image>
+                <div v-else class="preview-empty">当前镜头暂无已保存图片，可从素材库选用图片或重新生成。</div>
+              </div>
+              <p v-if="selectedShot.imageUrl" class="preview-note">点击图片可放大查看。{{ selectedShot.imageUserSelected ? '手动选图已保存，修改文案后会继续保留。' : '当前显示已保存的镜头图片。' }}</p>
+            </template>
+            <template v-else>
+              <div class="preview-screen">
+                <video v-if="selectedShot.videoUrl && !videoPreviewFailed" :key="selectedShot.videoUrl"
+                  :src="selectedShot.videoUrl" :poster="selectedShot.imageUrl || undefined"
+                  controls playsinline preload="metadata" class="preview-video"
+                  :aria-label="`镜头 ${selectedShot.seq} 视频预览`"
+                  @play="onPreviewMediaPlay" @error="videoPreviewFailed = true" />
+                <div v-else class="preview-empty">{{ videoPreviewFailed ? '视频加载失败，请检查视频文件或重新生成。' : videoMissingMessage }}</div>
+              </div>
+              <p v-if="selectedShot.videoUrl && !videoPreviewFailed" class="preview-note">播放当前镜头的视频片段及其原声。旁白和全片配乐可在下方试听，合成效果以成片为准。</p>
+              <p v-if="selectedShot.videoUrl && selectedShotHasChanges" class="preview-stale">当前镜头有未保存修改，视频显示的是上次生成的片段。</p>
+            </template>
+            <div v-if="selectedShot.voiceover || selectedShot.script" class="preview-caption">
+              <span>当前台词</span>
+              <p>{{ selectedShot.voiceover || selectedShot.script }}</p>
             </div>
             <div v-if="selectedShot.voiceUrl" class="audio-track">
               <span>当前镜头配音</span>
-              <audio :src="selectedShot.voiceUrl" controls class="audio-player" />
+              <audio :src="selectedShot.voiceUrl" controls preload="metadata" class="audio-player" @play="onPreviewMediaPlay" />
             </div>
             <div v-if="task.params.musicProvider !== 'none' && selectedShot.musicUrl" class="audio-track">
               <span>全片背景音乐</span>
-              <audio :src="selectedShot.musicUrl" controls class="audio-player" />
+              <audio :src="selectedShot.musicUrl" controls preload="metadata" class="audio-player" @play="onPreviewMediaPlay" />
             </div>
             <div class="watermark-box">
               <div class="watermark-head"><span>水印与授权</span></div>
               <div class="muted">此处没有逐镜验证结果。请在合规中心上传当前图片检测水印，并核验素材来源。</div>
             </div>
             <div class="shot-actions">
-              <el-button size="small" :disabled="!canEdit" @click="openAssetPicker">选择已审核图片</el-button>
+              <el-button size="small" :disabled="!canEdit || replacingImage" @click="openAssetPicker">从素材库更换图片</el-button>
               <el-button size="small" type="primary" plain :icon="Refresh" @click="regenerateAllStoryboards">重新生成整套分镜</el-button>
             </div>
           </div>
@@ -515,82 +541,77 @@ onUnmounted(stopPreview)
   padding: 12px;
 }
 
+.preview-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
 .preview-screen {
   position: relative;
   aspect-ratio: 16 / 9;
   border-radius: 8px;
   overflow: hidden;
   background: #101516;
-  cursor: pointer;
 }
 
-.preview-scene,
-.preview-img {
+.preview-img,
+.preview-video {
   height: 100%;
   width: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 
-.preview-shade {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.38));
-}
-
-.subtitle-line {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 36px;
-  color: #fff;
-  font-size: 14px;
-  text-align: center;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
-}
-
-.preview-time {
-  position: absolute;
-  right: 10px;
-  bottom: 10px;
-  color: #fff;
-  font-size: 12px;
-  font-family: Consolas, monospace;
-}
-
-.play-btn {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.9);
-  color: var(--primary);
+.preview-empty {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
-}
-
-.play-btn.playing {
-  background: rgba(15, 118, 110, 0.92);
-  color: #fff;
-}
-
-.preview-bar {
-  height: 4px;
-  background: var(--line);
-  border-radius: 2px;
-  margin: 10px 0;
-  overflow: hidden;
-}
-
-.preview-progress {
   height: 100%;
-  background: var(--primary);
-  transition: width 0.1s linear;
+  padding: 20px;
+  box-sizing: border-box;
+  color: #d6e0e0;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.preview-note,
+.preview-stale {
+  margin: 8px 0 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.preview-stale {
+  padding: 8px;
+  background: #fdf1e0;
+  border-radius: 6px;
+  color: #8b561a;
+}
+
+.preview-caption {
+  margin: 12px 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.preview-caption > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.preview-caption p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
 }
 
 .audio-player {

@@ -94,6 +94,7 @@ public class RealMediaGenerationService {
             int total = scenes.size();
             int done = 0;
             for (Storyboard scene : scenes) {
+                scene.setImageUserSelected(StoryboardImageSelection.isUserSelected(scene));
                 Path imagePath = resolveSceneImage(project, scene, base);
                 fileValidationService.validateImageFile(imagePath.toString());
                 scene.setImagePath(imagePath.toString());
@@ -185,6 +186,9 @@ public class RealMediaGenerationService {
             writeVideoFrame(selected, target);
             log.info("分镜 {} 使用已选本地图片：{}", scene.getSceneNo(), selected);
             return target;
+        }
+        if (scene.isImageUserSelected()) {
+            throw new IOException("分镜 " + scene.getSceneNo() + " 已选图片缺失或不可用，请重新选用素材库图片");
         }
 
         String key = project.getScenicSpot() == null || project.getScenicSpot().isBlank()

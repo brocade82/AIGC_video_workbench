@@ -237,13 +237,14 @@ public class WorkbenchProjectService {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
 
+        String theme = WorkbenchThemePolicy.requireGeneratable(project.getTheme());
         List<Storyboard> generated = null;
         String source = "DEMO";
         try {
             GenerateResponseDto response = wenlvAIProvider.generateFullStoryboard(
                     project.getCity(),
                     blankToEmpty(project.getScenicSpot()),
-                    project.getTheme(),
+                    theme,
                     blankToEmpty(project.getTargetAudience()),
                     blankToEmpty(project.getVideoStyle()),
                     blankToEmpty(project.getDuration()),
@@ -259,7 +260,7 @@ public class WorkbenchProjectService {
             }
             log.warn("阶段二 API 不可用，使用本地演示分镜: {}", e.getMessage());
             generated = demoStoryboardService.generate(
-                    project.getCity(), project.getScenicSpot(), project.getTheme(),
+                    project.getCity(), project.getScenicSpot(), theme,
                     project.getTargetAudience(), project.getVideoStyle(),
                     project.getDuration(), project.getCustomMaterials());
             project.setTitle(buildTitle(project));
@@ -325,6 +326,7 @@ public class WorkbenchProjectService {
                 Path target = projectDir.resolve("selected_asset_" + asset.getId() + "_scene_" + (i + 1) + extension);
                 Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
                 shots.get(i).setImagePath(target.toString());
+                shots.get(i).setImageUserSelected(true);
                 assetCatalogService.markUploadedUsed(asset.getId());
             }
         } catch (java.io.IOException e) {
@@ -484,6 +486,7 @@ public class WorkbenchProjectService {
 
     private void invalidateDerivedMedia(Storyboard shot, SourceState before) {
         if (before == null) return;
+        if (StoryboardImageSelection.isUserSelected(shot)) shot.setImageUserSelected(true);
         boolean textChanged = !Objects.equals(before.copywriting(), blankToEmpty(shot.getCopywriting()));
         boolean visualChanged = !Objects.equals(before.visualPrompt(), blankToEmpty(shot.getVisualPrompt()));
         boolean durationChanged = !Objects.equals(before.duration(), shot.getDuration());
@@ -491,7 +494,7 @@ public class WorkbenchProjectService {
         boolean voiceChanged = !Objects.equals(before.narration(), blankToEmpty(shot.getNarration()))
                 || !Objects.equals(before.emotion(), blankToEmpty(shot.getEmotion()));
 
-        if ((textChanged || visualChanged) && !isUserSelectedAsset(shot.getImagePath(), "image")) {
+        if ((textChanged || visualChanged) && !shot.isImageUserSelected()) {
             shot.setImagePath(null);
             imageChanged = true;
         }
@@ -540,6 +543,7 @@ public class WorkbenchProjectService {
         String sceneName = "scene_" + shot.getSceneNo() + "_library";
         String copied = ragAssetLibraryService.copyToProject(relativePath, project.getId(), sceneName);
         shot.setImagePath(copied);
+        shot.setImageUserSelected(true);
         shot.setVideoPath(null);
         storyboardRepository.save(shot);
         project.setUpdatedAt(LocalDateTime.now());
@@ -572,6 +576,7 @@ public class WorkbenchProjectService {
         Path target = dir.resolve("scene_" + shot.getSceneNo() + "_asset_" + assetId + extension);
         Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
         shot.setImagePath(target.toString());
+        shot.setImageUserSelected(true);
         shot.setVideoPath(null);
         storyboardRepository.save(shot);
         if (Boolean.TRUE.equals(project.getResultVideoReady())) project.setRenderOutdated(true);
@@ -607,6 +612,7 @@ public class WorkbenchProjectService {
         view.put("voiceUrl", publicUrl(shot.getVoicePath()));
         view.put("musicUrl", publicUrl(shot.getMusicPath()));
         view.put("imagePath", shot.getImagePath());
+        view.put("imageUserSelected", StoryboardImageSelection.isUserSelected(shot));
         view.put("videoPath", shot.getVideoPath());
         view.put("voicePath", shot.getVoicePath());
         view.put("musicPath", shot.getMusicPath());

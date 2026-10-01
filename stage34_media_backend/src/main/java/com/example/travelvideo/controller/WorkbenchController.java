@@ -106,7 +106,7 @@ public class WorkbenchController {
         project.setDestination(first(request.getDestination(), request.getCity()));
         project.setCity(request.getCity());
         project.setScenicSpot(request.getScenicSpot());
-        project.setTheme(request.getTheme());
+        project.setTheme(WorkbenchThemePolicy.requireGeneratable(request.getTheme()));
         project.setTargetAudience(request.getTargetAudience());
         project.setVideoStyle(request.getVideoStyle());
         project.setDuration(request.getDuration());
@@ -336,7 +336,7 @@ public class WorkbenchController {
         data.put("scenicSpots", List.of("西湖", "雁荡山", "乌镇", "西塘古镇", "普陀山", "神仙居",
                 "天台山", "仙都", "江郎山", "横店影视城", "南浔古镇",
                 "西溪国家湿地公园", "千岛湖", "台州府城", "云和梯田"));
-        data.put("themes", List.of("自然风光", "人文历史", "非遗文化", "美食", "综合"));
+        data.put("themes", WorkbenchThemePolicy.AVAILABLE_THEMES);
         data.put("targetAudiences", List.of("年轻人", "家庭亲子", "老年人", "游客", "商务"));
         data.put("videoStyles", List.of("大气磅礴", "唯美抒情", "活泼快剪", "纪实人文", "科技感"));
         data.put("durations", List.of("15s", "30s", "60s", "90s", "3min"));

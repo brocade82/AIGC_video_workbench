@@ -2,6 +2,7 @@ package com.example.travelvideo.controller;
 
 import com.example.travelvideo.entity.Project;
 import com.example.travelvideo.repository.ProjectRepository;
+import com.example.travelvideo.service.WorkbenchThemePolicy;
 
 import org.springframework.web.bind.annotation.*;
 
@@ -23,6 +24,7 @@ public class ProjectController {
             @RequestBody Project project
     ) {
 
+        project.setTheme(WorkbenchThemePolicy.requireGeneratable(project.getTheme()));
         project.setStatus("CREATED");
 
         return projectRepository.save(project);

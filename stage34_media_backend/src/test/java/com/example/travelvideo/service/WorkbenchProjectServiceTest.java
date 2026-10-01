@@ -11,6 +11,8 @@ import com.example.travelvideo.repository.StoryboardRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -35,6 +37,18 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class WorkbenchProjectServiceTest {
+
+    @Test
+    void oldHeritageProjectCanRemainStoredButCannotGenerateNewStoryboard() {
+        Project project = new Project();
+        project.setId(7L);
+        project.setTheme("非遗文化");
+        when(projectRepository.findById(7L)).thenReturn(Optional.of(project));
+
+        assertThrows(IllegalArgumentException.class, () -> projectService().regenerateStoryboard(7L));
+        verify(wenlvAIProvider, never()).generateFullStoryboard(
+                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+    }
 
     @Test
     void saveShotsRejectsHighRiskContentBeforeDatabaseWrite() {
@@ -203,6 +217,56 @@ class WorkbenchProjectServiceTest {
 
         assertEquals(image, shot.getImagePath());
         assertEquals(voice, shot.getVoicePath());
+        assertNull(shot.getVideoPath());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "data/projects/p7/scene_1_asset_42.jpg",
+            "data/projects/p7/selected_asset_42_scene_1.png"
+    })
+    void uploadedImageRemainsSelectedAfterSavingAndPreparingProjectImage(String selectedImage) {
+        Project project = new Project();
+        project.setId(7L);
+        project.setVideoStyle("唯美抒情");
+        Storyboard shot = existingShot(project, 11L, "旧文案", "旧画面", "台词",
+                selectedImage, "data/projects/p7/scene_1_api.mp4", "");
+        when(projectRepository.findById(7L)).thenReturn(Optional.of(project));
+        when(storyboardRepository.findByProjectIdOrderBySceneNo(7L)).thenReturn(List.of(shot));
+
+        projectService().saveShots(7L, List.of(editedShot(11L, "新文案", "新画面", "台词", shot)));
+
+        assertEquals(selectedImage, shot.getImagePath());
+        assertTrue(shot.isImageUserSelected());
+        assertNull(shot.getVideoPath());
+
+        // 媒体生成会将选图转换到统一路径；下一次编辑仍必须保留它。
+        String preparedImage = "data/projects/p7/scene_1.png";
+        shot.setImagePath(preparedImage);
+        shot.setVideoPath("data/projects/p7/scene_1_api.mp4");
+        projectService().saveShots(7L, List.of(editedShot(11L, "再次修改", "再次修改画面", "台词", shot)));
+
+        assertEquals(preparedImage, shot.getImagePath());
+        assertTrue(shot.isImageUserSelected());
+        assertNull(shot.getVideoPath());
+    }
+
+    @Test
+    void singleShotUpdateKeepsPersistedSelectedImage() {
+        Project project = new Project();
+        project.setId(7L);
+        Storyboard shot = existingShot(project, 11L, "文案", "旧画面", "台词",
+                "data/projects/p7/scene_1.png", "data/projects/p7/scene_1_api.mp4", "");
+        shot.setImageUserSelected(true);
+        when(storyboardRepository.findById(11L)).thenReturn(Optional.of(shot));
+        when(storyboardRepository.save(shot)).thenReturn(shot);
+        Storyboard patch = new Storyboard();
+        patch.setVisualPrompt("新画面");
+
+        projectService().updateStoryboard(11L, patch);
+
+        assertEquals("data/projects/p7/scene_1.png", shot.getImagePath());
+        assertTrue(shot.isImageUserSelected());
         assertNull(shot.getVideoPath());
     }
 

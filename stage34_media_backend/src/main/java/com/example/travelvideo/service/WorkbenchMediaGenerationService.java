@@ -91,8 +91,13 @@ public class WorkbenchMediaGenerationService {
             Files.createDirectories(base);
             int done = 0;
             for (Storyboard scene : scenes) {
+                scene.setImageUserSelected(StoryboardImageSelection.isUserSelected(scene));
                 String prompt = buildImagePrompt(project, scene);
                 Path existingImage = usableMediaPath(scene.getImagePath());
+                if (scene.isImageUserSelected() && existingImage == null) {
+                    throw new IllegalArgumentException("分镜 " + scene.getSceneNo()
+                            + " 已选图片缺失或不可用，请重新选用素材库图片");
+                }
                 Path imagePath;
                 if (existingImage != null) {
                     imagePath = base.resolve("scene_" + scene.getSceneNo() + ".png");

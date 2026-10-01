@@ -18,6 +18,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -47,6 +48,8 @@ class AssetCatalogServiceTest {
         for (int i = 0; i < 501; i++) {
             Files.writeString(scenic.resolve("image_" + i + ".png"), "image");
         }
+        Path intangible = Files.createDirectories(root.resolve("rag/intangible"));
+        Files.writeString(intangible.resolve("craft.png"), "image");
         Path uploaded = Files.writeString(root.resolve("uploaded.png"), "uploaded");
         Asset asset = new Asset();
         asset.setId(7L);
@@ -69,10 +72,12 @@ class AssetCatalogServiceTest {
 
         Map<String, Object> firstPage = service.catalog(0, 100, "", "", false);
         Map<String, Long> counts = (Map<String, Long>) firstPage.get("counts");
-        assertEquals(502L, counts.get("image"));
+        assertEquals(503L, counts.get("image"));
         assertEquals(1L, counts.get("authorized"));
-        assertEquals(502, firstPage.get("total"));
-        assertEquals(2, ((List<?>) service.catalog(5, 100, "", "", false).get("items")).size());
+        assertEquals(503, firstPage.get("total"));
+        assertTrue(((List<Map<String, Object>>) firstPage.get("items")).stream()
+                .anyMatch(item -> "rag:intangible/craft.png".equals(item.get("id"))));
+        assertEquals(3, ((List<?>) service.catalog(5, 100, "", "", false).get("items")).size());
 
         Map<String, Object> recent = service.catalog(0, 40, "", "", true);
         assertEquals(2, recent.get("total"));

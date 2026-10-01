@@ -88,7 +88,7 @@ public class AssetGenerationService {
             // =========================
 
             String destination = getProjectDestination(project);
-            String theme = getProjectTheme(project);
+            String theme = WorkbenchThemePolicy.requireGeneratable(getProjectTheme(project));
 
             // 暂时默认 60 秒
             int duration = 60;

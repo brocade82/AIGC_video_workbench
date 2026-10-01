@@ -57,6 +57,7 @@ export interface StoryboardShot {
   voiceUrl?: string
   musicUrl?: string
   imagePath?: string
+  imageUserSelected?: boolean
   videoPath?: string
   voicePath?: string
   musicPath?: string

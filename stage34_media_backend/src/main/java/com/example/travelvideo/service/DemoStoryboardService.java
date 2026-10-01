@@ -31,13 +31,6 @@ public class DemoStoryboardService {
                 "航拍俯瞰古建群与水系脉络，历史街区保持着生长的秩序。",
                 "灯火沿河亮起，古城在夜色中仍然讲述未完的往事。"
         });
-        SCENARIO_PHRASES.put("非遗文化", new String[]{
-                "匠人打开工作间的门，炉火、墨香与木屑构成清晨的气味。",
-                "特写镜头跟随一双手，重复千次的工序此刻有了仪式感。",
-                "窑火、织机与刻刀在不同场景切换，每一种技艺都在发光。",
-                "成品从工作台来到展陈空间，非遗与当代生活安静相逢。",
-                "片尾回到匠人侧影，守艺人的坚持成为最动人的落款。"
-        });
         SCENARIO_PHRASES.put("美食", new String[]{
                 "清晨集市升起热气，本地食材在摊位上保持着最新鲜的颜色。",
                 "镜头穿过灶台与案板，油香、酱香与烟火气扑面而来。",
@@ -47,7 +40,7 @@ public class DemoStoryboardService {
         });
         SCENARIO_PHRASES.put("综合", new String[]{
                 "城市与山水在晨光中同框，现代楼群后是绵延的江南轮廓。",
-                "镜头从高空落到街巷，人文、非遗与日常场景次第出现。",
+                "镜头从高空落到街巷，人文与日常场景次第出现。",
                 "近景捕捉笑容、手艺与食物，浙江的丰富藏在细节里。",
                 "航拍把乡村、城镇与自然编织在一起，呈现共同富裕的图景。",
                 "夜幕下灯火如河，诗画浙江以开放姿态等待每一位来客。"
@@ -56,7 +49,7 @@ public class DemoStoryboardService {
 
     public List<Storyboard> generate(String city, String scenicSpot, String theme, String audience,
                                      String videoStyle, String duration, String customMaterials) {
-        String safeTheme = theme == null || theme.isBlank() ? "综合" : theme;
+        String safeTheme = WorkbenchThemePolicy.requireGeneratable(theme);
         String[] phrases = SCENARIO_PHRASES.getOrDefault(safeTheme, SCENARIO_PHRASES.get("综合"));
         String place = scenicSpot == null || scenicSpot.isBlank() ? city : scenicSpot;
         int count = shotCount(duration);

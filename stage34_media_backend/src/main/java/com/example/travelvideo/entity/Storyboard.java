@@ -66,6 +66,9 @@ public class Storyboard {
     @Column(columnDefinition = "TEXT")
     private String imagePath;
 
+    /** 用户选定的画面应在修改文案及转换为项目图片后继续保留。 */
+    private Boolean imageUserSelected = false;
+
     /**
      * MiniMax 图生视频生成的分镜视频路径（最终合成时仅使用视频轨）
      */
@@ -199,6 +202,14 @@ public class Storyboard {
 
     public void setImagePath(String imagePath) {
         this.imagePath = imagePath;
+    }
+
+    public boolean isImageUserSelected() {
+        return Boolean.TRUE.equals(imageUserSelected);
+    }
+
+    public void setImageUserSelected(boolean imageUserSelected) {
+        this.imageUserSelected = imageUserSelected;
     }
 
     public String getVideoPath() {

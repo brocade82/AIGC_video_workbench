@@ -5,12 +5,15 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import com.example.travelvideo.entity.Project;
+import com.example.travelvideo.entity.Storyboard;
 import com.example.travelvideo.repository.ProjectRepository;
+import com.example.travelvideo.repository.StoryboardRepository;
 import com.example.travelvideo.repository.AssetUsageRepository;
 import com.example.travelvideo.service.AssetCatalogService;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ActiveProfiles("demo")
 @SpringBootTest(
@@ -20,6 +23,9 @@ class TravelVideoBackendApplicationTests {
 
 	@Autowired
 	private ProjectRepository projectRepository;
+
+	@Autowired
+	private StoryboardRepository storyboardRepository;
 
 	@Autowired
 	private AssetCatalogService assetCatalogService;
@@ -53,6 +59,23 @@ class TravelVideoBackendApplicationTests {
 	void recordsRecentRagUse() {
 		assetCatalogService.markRagUsed("scenic/test.png");
 		assertEquals(1L, assetUsageRepository.findById("rag:scenic/test.png").orElseThrow().getUseCount());
+	}
+
+	@Test
+	void persistsUserSelectedImageAfterReload() {
+		Project project = new Project();
+		project.setTitle("分镜选图保存测试");
+		project = projectRepository.saveAndFlush(project);
+		Storyboard shot = new Storyboard();
+		shot.setProject(project);
+		shot.setSceneNo(1);
+		shot.setImagePath("data/projects/p7/scene_1.png");
+		shot.setImageUserSelected(true);
+		Long id = storyboardRepository.saveAndFlush(shot).getId();
+
+		Storyboard saved = storyboardRepository.findById(id).orElseThrow();
+		assertEquals("data/projects/p7/scene_1.png", saved.getImagePath());
+		assertTrue(saved.isImageUserSelected());
 	}
 
 }
