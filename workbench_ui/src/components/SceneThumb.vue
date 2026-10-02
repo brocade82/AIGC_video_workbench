@@ -3,10 +3,11 @@ import { onMounted, ref, watch } from 'vue'
 import { sceneVisuals } from '@/utils/mock'
 import { drawWatermarkBadge, embedWatermark } from '@/utils/watermark'
 
-const props = withDefaults(defineProps<{ sceneKey: string; label?: string; payload?: string; showBadge?: boolean }>(), {
+const props = withDefaults(defineProps<{ sceneKey: string; label?: string; payload?: string; showBadge?: boolean; aspectRatio?: '16:9' | '9:16' | '1:1' }>(), {
   label: '',
   payload: '',
-  showBadge: false
+  showBadge: false,
+  aspectRatio: '16:9'
 })
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 
@@ -261,6 +262,8 @@ function shade(hex: string, amount: number) {
 async function draw() {
   const canvas = canvasRef.value
   if (!canvas) return
+  canvas.width = props.aspectRatio === '9:16' ? 360 : 640
+  canvas.height = props.aspectRatio === '16:9' ? 360 : 640
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   const visual = sceneVisuals[props.sceneKey] ?? sceneVisuals.lake
@@ -317,7 +320,7 @@ async function draw() {
 }
 
 onMounted(draw)
-watch(() => [props.sceneKey, props.payload, props.showBadge], draw)
+watch(() => [props.sceneKey, props.payload, props.showBadge, props.aspectRatio, props.label], draw)
 </script>
 
 <template>

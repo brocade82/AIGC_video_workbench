@@ -18,6 +18,9 @@ public class ComfyUiConfigProperties {
     private String newWorkflow = "classpath:comfyui/minimax_h3_i2v_api_new.json";
     private int newWidth = 864;
     private int newHeight = 480;
+    /** landscape/portrait/square -> WIDTHxHEIGHT；未配置时沿用原宽高或交换方向。 */
+    private java.util.Map<String, String> aspectSizes = new java.util.LinkedHashMap<>();
+    private java.util.Map<String, String> newAspectSizes = new java.util.LinkedHashMap<>();
     private int newGpuCount = 8;
     private String newGpuDevices = "auto";
     private int requestTimeoutMs = 120000;

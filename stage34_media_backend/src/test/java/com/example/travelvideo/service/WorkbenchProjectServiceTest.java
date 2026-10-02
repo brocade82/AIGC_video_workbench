@@ -47,7 +47,7 @@ class WorkbenchProjectServiceTest {
 
         assertThrows(IllegalArgumentException.class, () -> projectService().regenerateStoryboard(7L));
         verify(wenlvAIProvider, never()).generateFullStoryboard(
-                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -115,7 +115,7 @@ class WorkbenchProjectServiceTest {
         when(storyboardRepository.findByProjectIdOrderBySceneNo(7L)).thenReturn(List.of());
         when(storyboardRepository.saveAll(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
         when(wenlvAIProvider.generateFullStoryboard(
-                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(response);
 
         service.regenerateStoryboard(7L);

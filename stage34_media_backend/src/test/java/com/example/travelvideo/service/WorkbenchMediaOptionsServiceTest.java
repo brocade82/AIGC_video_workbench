@@ -60,14 +60,18 @@ class WorkbenchMediaOptionsServiceTest {
     void savedChoiceIsUsedEvenWhenGlobalDefaultDiffers() {
         MiniMaxAIConfigProperties config = new MiniMaxAIConfigProperties();
         config.setApiKey("configured-for-unit-test");
+        ComfyUiConfigProperties comfyui = new ComfyUiConfigProperties();
+        comfyui.setNewCloudBaseUrl("http://new-comfyui.invalid");
         WorkbenchMediaOptionsService service = new WorkbenchMediaOptionsService(
-                config, new ComfyUiConfigProperties(), new XfyunTtsConfigProperties(), "api", List.of());
+                config, comfyui, new XfyunTtsConfigProperties(), "api", List.of());
         Project project = new Project();
         project.setVoiceProvider(WorkbenchMediaOptionsService.EDGE);
         project.setVideoProvider(WorkbenchMediaOptionsService.LOCAL);
 
-        assertEquals(WorkbenchMediaOptionsService.MINIMAX, service.validateVideo(null));
+        assertEquals(WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW, service.validateVideo(null));
+        assertEquals(WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW, service.options().get("defaultVideoProvider"));
         assertEquals(WorkbenchMediaOptionsService.LOCAL, service.videoForProject(project));
+        assertEquals(WorkbenchMediaOptionsService.MINIMAX, service.videoForProject(new Project()));
         assertEquals(WorkbenchMediaOptionsService.EDGE, service.voiceForProject(project));
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> videos = (List<Map<String, Object>>) service.options().get("videoProviders");
@@ -107,6 +111,8 @@ class WorkbenchMediaOptionsServiceTest {
         List<Map<String, Object>> videos = (List<Map<String, Object>>) service.options().get("videoProviders");
         assertTrue((Boolean) videos.get(2).get("available"));
         assertTrue((Boolean) videos.get(3).get("available"));
+        assertEquals(WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW, service.validateVideo(null));
+        assertEquals(WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW, service.options().get("defaultVideoProvider"));
 
         comfyui.setCloudBaseUrl("");
         assertThrows(IllegalArgumentException.class, () -> service.videoForProject(oldProject));

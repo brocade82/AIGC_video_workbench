@@ -31,6 +31,12 @@ public class Job {
      */
     private Integer progress;
 
+    /** 当前处理的分镜在本次任务中的顺序，从 1 开始；项目级阶段为空。 */
+    private Integer currentScene;
+    private Integer totalScenes;
+    /** IMAGE / VOICE / VIDEO / SCENE_READY / MUSIC / VALIDATE / RENDER / COMPOSE / COMPLETE */
+    private String scenePhase;
+
     /**
      * 当前任务提示信息
      */
@@ -97,6 +103,13 @@ public class Job {
     public void setProgress(Integer progress) {
         this.progress = progress;
     }
+
+    public Integer getCurrentScene() { return currentScene; }
+    public void setCurrentScene(Integer currentScene) { this.currentScene = currentScene; }
+    public Integer getTotalScenes() { return totalScenes; }
+    public void setTotalScenes(Integer totalScenes) { this.totalScenes = totalScenes; }
+    public String getScenePhase() { return scenePhase; }
+    public void setScenePhase(String scenePhase) { this.scenePhase = scenePhase; }
 
 
     public String getMessage() {

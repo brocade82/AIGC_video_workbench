@@ -103,6 +103,9 @@ public class GenerateResponseDto {
         @JsonProperty("visual_description")
         private String visualDescription;
 
+        @JsonProperty("camera_movement")
+        private String cameraMovement;
+
         /** 只属于当前镜头的文案，不再依赖顶层字符串拆分。 */
         @JsonProperty("copywriting")
         private String copywriting;

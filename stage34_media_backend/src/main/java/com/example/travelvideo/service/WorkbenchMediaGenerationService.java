@@ -11,11 +11,7 @@ import com.example.travelvideo.repository.StoryboardRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-import javax.imageio.ImageIO;
-import java.awt.*;
-import java.awt.image.BufferedImage;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -70,7 +66,6 @@ public class WorkbenchMediaGenerationService {
     }
 
     @Async
-    @Transactional
     public void generateForProject(Long projectId, Long jobId) {
         Job job = jobRepository.findById(jobId).orElseThrow();
         try {
@@ -89,11 +84,17 @@ public class WorkbenchMediaGenerationService {
 
             Path base = Paths.get("data", "projects", "p" + projectId).toAbsolutePath().normalize();
             Files.createDirectories(base);
+            VideoOutputSettings output = VideoOutputSettings.from(project);
             int done = 0;
             for (Storyboard scene : scenes) {
+                JobProgress.scene(job, done + 1, scenes.size(), "IMAGE");
+                job.setProgress(JobProgress.mediaPercent(done, scenes.size(), 0));
+                job.setMessage("正在准备分镜图片");
+                jobRepository.save(job);
                 scene.setImageUserSelected(StoryboardImageSelection.isUserSelected(scene));
                 String prompt = buildImagePrompt(project, scene);
-                Path existingImage = usableMediaPath(scene.getImagePath());
+                String sourcePath = scene.getImageSourcePath();
+                Path existingImage = usableMediaPath(sourcePath == null || sourcePath.isBlank() ? scene.getImagePath() : sourcePath);
                 if (scene.isImageUserSelected() && existingImage == null) {
                     throw new IllegalArgumentException("分镜 " + scene.getSceneNo()
                             + " 已选图片缺失或不可用，请重新选用素材库图片");
@@ -101,17 +102,29 @@ public class WorkbenchMediaGenerationService {
                 Path imagePath;
                 if (existingImage != null) {
                     imagePath = base.resolve("scene_" + scene.getSceneNo() + ".png");
-                    if (!existingImage.equals(imagePath)) {
-                        Files.copy(existingImage, imagePath, StandardCopyOption.REPLACE_EXISTING);
+                    if (existingImage.equals(imagePath)) {
+                        Path original = base.resolve("scene_" + scene.getSceneNo() + "_source.png");
+                        Files.copy(existingImage, original, StandardCopyOption.REPLACE_EXISTING);
+                        existingImage = original;
                     }
+                    scene.setImageSourcePath(existingImage.toString());
+                    ImageFrameWriter.write(existingImage, imagePath, output.width(), output.height(), output.fitMode());
                     log.info("保留分镜 {} 已替换画面: {}", scene.getSceneNo(), imagePath);
                 } else {
                     imagePath = base.resolve("scene_" + scene.getSceneNo() + ".png");
                     if (!writeLibraryImage(project, scene, imagePath)) {
-                        demoMediaProvider.generateImage(prompt, imagePath.toString());
+                        Path original = base.resolve("scene_" + scene.getSceneNo() + "_demo_source.png");
+                        demoMediaProvider.generateImage(prompt, original.toString());
+                        scene.setImageSourcePath(original.toString());
+                        ImageFrameWriter.write(original, imagePath, output.width(), output.height(), output.fitMode());
                     }
                 }
                 applyWatermark(imagePath.toFile(), project, scene.getSceneNo());
+
+                JobProgress.scene(job, done + 1, scenes.size(), "VOICE");
+                job.setProgress(JobProgress.mediaPercent(done, scenes.size(), 0.35));
+                job.setMessage("正在准备 " + voiceService.label(project) + " 配音");
+                jobRepository.save(job);
 
                 String narration = scene.getNarration() == null || scene.getNarration().isBlank()
                         ? project.getTitle() : scene.getNarration();
@@ -137,11 +150,13 @@ public class WorkbenchMediaGenerationService {
                 storyboardRepository.save(scene);
 
                 done++;
-                job.setProgress(5 + (int) (85.0 * done / scenes.size()));
+                JobProgress.scene(job, done, scenes.size(), "SCENE_READY");
+                job.setProgress(JobProgress.mediaPercent(done, scenes.size(), 0));
                 job.setMessage("素材生成中 " + done + "/" + scenes.size() + "，水印已写入");
                 jobRepository.save(job);
             }
 
+            JobProgress.scene(job, null, scenes.size(), "MUSIC");
             job.setMessage("准备项目背景音乐");
             jobRepository.save(job);
             musicService.prepare(project, scenes, base);
@@ -149,7 +164,8 @@ public class WorkbenchMediaGenerationService {
             project.setUpdatedAt(LocalDateTime.now());
             projectRepository.save(project);
 
-            job.setProgress(92);
+            JobProgress.scene(job, null, scenes.size(), "VALIDATE");
+            job.setProgress(85);
             job.setStatus("RUNNING");
             job.setMessage("免费素材完成，FFmpeg 合成中");
             jobRepository.save(job);
@@ -210,23 +226,9 @@ public class WorkbenchMediaGenerationService {
             int index = Math.floorMod(java.util.Objects.hash(sceneNo, matchText), items.size());
             String relative = String.valueOf(items.get(index).get("relativePath"));
             Path source = ragAssetLibraryService.resolveAsset(relative);
-            BufferedImage original = ImageIO.read(source.toFile());
-            if (original == null) {
-                return false;
-            }
-            BufferedImage cover = new BufferedImage(1280, 720, BufferedImage.TYPE_INT_RGB);
-            Graphics2D g = cover.createGraphics();
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-            double scale = Math.max(1280.0 / original.getWidth(), 720.0 / original.getHeight());
-            int w = (int) Math.round(original.getWidth() * scale);
-            int h = (int) Math.round(original.getHeight() * scale);
-            int x = (1280 - w) / 2;
-            int y = (720 - h) / 2;
-            g.setColor(Color.BLACK);
-            g.fillRect(0, 0, 1280, 720);
-            g.drawImage(original, x, y, w, h, null);
-            g.dispose();
-            ImageIO.write(cover, "png", target.toFile());
+            VideoOutputSettings output = VideoOutputSettings.from(project);
+            ImageFrameWriter.write(source, target, output.width(), output.height(), output.fitMode());
+            scene.setImageSourcePath(source.toString());
             assetCatalogService.markRagUsed(relative);
             return true;
         } catch (Exception e) {

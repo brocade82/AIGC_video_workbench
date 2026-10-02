@@ -66,4 +66,8 @@ public class GenerateRequestDto {
      */
     @JsonProperty("custom_materials")
     private String customMaterials = "";
+
+    /** 与阶段二约定的新可选字段；现有阶段二可忽略，待其负责人接入。 */
+    @JsonProperty("aspect_ratio")
+    private String aspectRatio = "16:9";
 }

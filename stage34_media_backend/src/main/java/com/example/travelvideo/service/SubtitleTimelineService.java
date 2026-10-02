@@ -37,7 +37,21 @@ public class SubtitleTimelineService {
             String secondaryText,
             double spokenDurationSeconds
     ) throws IOException {
-        List<SubtitleCue> cues = planCues(primaryText, secondaryText, spokenDurationSeconds);
+        return writeAss(outputPath, primaryText, secondaryText, spokenDurationSeconds, VideoOutputSettings.from(null));
+    }
+
+    public Path writeAss(Path outputPath, String text, double seconds, VideoOutputSettings output) throws IOException {
+        SubtitleLines lines = splitBilingual(text);
+        return writeAss(outputPath, lines.primary(), lines.secondary(), seconds, output);
+    }
+
+    public Path writeAss(Path outputPath, String primaryText, String secondaryText,
+                         double spokenDurationSeconds, VideoOutputSettings output) throws IOException {
+        double fontScale = Math.min(output.width(), output.height()) / 720.0;
+        int marginX = (int) Math.round(output.width() * 80.0 / 1280);
+        int cueLimit = Math.max(8, Math.min(MAX_CUE_CHARACTERS,
+                (int) ((output.width() - 2.0 * marginX) / (34 * fontScale))));
+        List<SubtitleCue> cues = planCues(primaryText, secondaryText, spokenDurationSeconds, cueLimit);
         if (cues.isEmpty()) {
             return null;
         }
@@ -46,8 +60,8 @@ public class SubtitleTimelineService {
         StringBuilder ass = new StringBuilder();
         ass.append("[Script Info]\n")
                 .append("ScriptType: v4.00+\n")
-                .append("PlayResX: 1280\n")
-                .append("PlayResY: 720\n")
+                .append("PlayResX: ").append(output.width()).append("\n")
+                .append("PlayResY: ").append(output.height()).append("\n")
                 .append("WrapStyle: 2\n")
                 .append("ScaledBorderAndShadow: yes\n")
                 .append("YCbCr Matrix: TV.709\n\n")
@@ -55,24 +69,21 @@ public class SubtitleTimelineService {
                 .append("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, ")
                 .append("BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, ")
                 .append("BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
-                .append("Style: Default,Microsoft YaHei,34,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,")
-                .append("-1,0,0,0,100,100,0,0,1,2,0,2,80,80,48,1\n");
+                .append(styleLine("Default", "Microsoft YaHei", 34, -1, output.aspectRatio().equals("9:16") ? 96 : 48, marginX, fontScale));
         if (bilingual) {
             // 中文在上、英文在下；两条事件共用同一时间段，彼此不叠加。
-            ass.append("Style: BilingualZh,Microsoft YaHei,32,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,")
-                    .append("-1,0,0,0,100,100,0,0,1,2,0,2,80,80,62,1\n")
-                    .append("Style: BilingualEn,Arial,24,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,")
-                    .append("0,0,0,0,100,100,0,0,1,2,0,2,80,80,24,1\n");
+            ass.append(styleLine("BilingualZh", "Microsoft YaHei", 32, -1, output.aspectRatio().equals("9:16") ? 110 : 62, marginX, fontScale))
+                    .append(styleLine("BilingualEn", "Arial", 24, 0, output.aspectRatio().equals("9:16") ? 72 : 24, marginX, fontScale));
         }
         ass.append("\n[Events]\n")
                 .append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
 
         for (SubtitleCue cue : cues) {
             if (cue.hasSecondaryText()) {
-                appendDialogue(ass, cue, "BilingualZh", cue.text());
-                appendDialogue(ass, cue, "BilingualEn", cue.secondaryText());
+                appendDialogue(ass, cue, "BilingualZh", cue.text(), output.width() - marginX * 2, fontScale);
+                appendDialogue(ass, cue, "BilingualEn", cue.secondaryText(), output.width() - marginX * 2, fontScale);
             } else {
-                appendDialogue(ass, cue, "Default", cue.text());
+                appendDialogue(ass, cue, "Default", cue.text(), output.width() - marginX * 2, fontScale);
             }
         }
 
@@ -100,6 +111,10 @@ public class SubtitleTimelineService {
             String secondaryText,
             double spokenDurationSeconds
     ) {
+        return planCues(primaryText, secondaryText, spokenDurationSeconds, MAX_CUE_CHARACTERS);
+    }
+
+    private List<SubtitleCue> planCues(String primaryText, String secondaryText, double spokenDurationSeconds, int cueLimit) {
         if ((primaryText == null || primaryText.isBlank())
                 && (secondaryText == null || secondaryText.isBlank())
                 || spokenDurationSeconds <= 0) {
@@ -110,10 +125,10 @@ public class SubtitleTimelineService {
         String secondary = normalizeText(secondaryText);
         List<String> primaryChunks = primary.isBlank()
                 ? List.of()
-                : packClauses(splitClauses(primary));
+                : packClauses(splitClauses(primary), cueLimit);
         List<String> secondaryChunks = secondary.isBlank()
                 ? List.of()
-                : packClauses(splitClauses(secondary));
+                : packClauses(splitClauses(secondary), cueLimit);
         int cueCount = Math.max(primaryChunks.size(), secondaryChunks.size());
         if (cueCount == 0) {
             return List.of();
@@ -147,9 +162,17 @@ public class SubtitleTimelineService {
         return List.copyOf(cues);
     }
 
-    private void appendDialogue(StringBuilder ass, SubtitleCue cue, String style, String text) {
+    private String styleLine(String name, String font, int size, int bold, int bottom, int margin, double scale) {
+        return "Style: " + name + "," + font + "," + Math.round(size * scale)
+                + ",&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000," + bold
+                + ",0,0,0,100,100,0,0,1,2,0,2," + margin + "," + margin + "," + Math.round(bottom * scale) + ",1\n";
+    }
+
+    private void appendDialogue(StringBuilder ass, SubtitleCue cue, String style, String text, int availableWidth, double scale) {
         String displayText = singleLine(text);
-        int fontSize = fontSizeFor(style, displayText);
+        double units = displayText.codePoints().mapToDouble(cp -> cp >= 0x2e80 ? 1.0 : 0.6).sum();
+        int fontSize = (int) Math.min(Math.round(fontSizeFor(style, displayText) * scale),
+                Math.floor(availableWidth / Math.max(1, units)));
         if (fontSize > 0) {
             displayText = "{\\fs" + fontSize + "}" + displayText;
         }
@@ -258,17 +281,17 @@ public class SubtitleTimelineService {
         return "，。！？；：,.!?;:".indexOf(codePoint) >= 0;
     }
 
-    private List<String> packClauses(List<String> clauses) {
+    private List<String> packClauses(List<String> clauses, int cueLimit) {
         List<String> chunks = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         for (String clause : clauses) {
-            List<String> parts = splitByCharacterLimit(clause, MAX_CUE_CHARACTERS);
+            List<String> parts = splitByCharacterLimit(clause, cueLimit);
             for (String part : parts) {
                 if (current.length() == 0) {
                     current.append(part);
                 } else {
                     String candidate = current + part;
-                    if (characterCount(candidate) <= MAX_CUE_CHARACTERS
+                    if (characterCount(candidate) <= cueLimit
                             && hasNaturalWrapPoint(candidate)) {
                         current.append(part);
                     } else {

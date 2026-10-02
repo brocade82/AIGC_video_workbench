@@ -57,6 +57,7 @@ public class WorkbenchMediaOptionsService {
             musicOptions.add(option(FUTURE_MUSIC, "平台音乐 API", false, "尚未接入具体平台"));
         }
         return Map.of(
+                "outputFormats", VideoOutputSettings.options(),
                 "voiceProviders", List.of(
                         option(EDGE, "Edge TTS", true, "当前工作台配音服务"),
                         option(XFYUN, "科大讯飞语音合成", xfyun.isConfigured(),
@@ -80,7 +81,9 @@ public class WorkbenchMediaOptionsService {
     }
 
     public String videoForProject(Project project) {
-        return validateVideo(project.getVideoProvider());
+        String saved = project.getVideoProvider();
+        // 早期项目未保存服务时继续沿用原有规则；新建项目使用新的默认选项。
+        return validateVideo(saved == null || saved.isBlank() ? legacyVideoProvider() : saved);
     }
 
     public String musicForProject(Project project) {
@@ -151,6 +154,12 @@ public class WorkbenchMediaOptionsService {
     }
 
     private String defaultVideoProvider() {
+        boolean apiMode = "api".equalsIgnoreCase(mediaMode) || "real".equalsIgnoreCase(mediaMode);
+        if (apiMode && newCloudComfyConfigured()) return COMFYUI_CLOUD_NEW;
+        return legacyVideoProvider();
+    }
+
+    private String legacyVideoProvider() {
         boolean apiMode = "api".equalsIgnoreCase(mediaMode) || "real".equalsIgnoreCase(mediaMode);
         return apiMode && minimaxConfigured() ? MINIMAX : LOCAL;
     }

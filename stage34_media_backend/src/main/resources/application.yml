@@ -58,11 +58,20 @@ comfyui:
   workflow: ${COMFYUI_WORKFLOW:classpath:comfyui/minimax_h3_i2v_api.json}
   width: ${COMFYUI_VIDEO_WIDTH:864}
   height: ${COMFYUI_VIDEO_HEIGHT:480}
+  # 每种画幅的模型生成尺寸（32 的倍数）；为空时横屏沿用 width/height，竖屏交换宽高，方形取短边。
+  aspect-sizes:
+    landscape: ${COMFYUI_LANDSCAPE_SIZE:}
+    portrait: ${COMFYUI_PORTRAIT_SIZE:}
+    square: ${COMFYUI_SQUARE_SIZE:}
   new-cloud-base-url: ${COMFYUI_NEW_CLOUD_BASE_URL:}
   new-cloud-api-key: ${COMFYUI_NEW_CLOUD_API_KEY:}
   new-workflow: ${COMFYUI_NEW_WORKFLOW:classpath:comfyui/minimax_h3_i2v_api_new.json}
   new-width: ${COMFYUI_NEW_VIDEO_WIDTH:864}
   new-height: ${COMFYUI_NEW_VIDEO_HEIGHT:480}
+  new-aspect-sizes:
+    landscape: ${COMFYUI_NEW_LANDSCAPE_SIZE:}
+    portrait: ${COMFYUI_NEW_PORTRAIT_SIZE:}
+    square: ${COMFYUI_NEW_SQUARE_SIZE:}
   new-gpu-count: ${COMFYUI_NEW_GPU_COUNT:8}
   new-gpu-devices: ${COMFYUI_NEW_GPU_DEVICES:auto}
   request-timeout-ms: ${COMFYUI_REQUEST_TIMEOUT_MS:120000}

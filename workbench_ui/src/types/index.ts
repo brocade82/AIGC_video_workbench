@@ -13,6 +13,14 @@ export interface MediaProviderOption {
 }
 
 export interface MediaOptions {
+  outputFormats?: {
+    aspectRatios: Array<{ id: '16:9' | '9:16' | '1:1'; label: string }>
+    resolutions: Array<'720P' | '1080P' | '2K'>
+    fitModes: Array<{ id: 'cover' | 'contain'; label: string }>
+    defaultAspectRatio: '16:9' | '9:16' | '1:1'
+    defaultResolution: '720P' | '1080P' | '2K'
+    defaultFitMode: 'cover' | 'contain'
+  }
   voiceProviders: MediaProviderOption[]
   videoProviders: MediaProviderOption[]
   musicProviders: MediaProviderOption[]
@@ -22,6 +30,9 @@ export interface MediaOptions {
 }
 
 export interface GenerateParams {
+  aspectRatio?: '16:9' | '9:16' | '1:1'
+  outputResolution?: '720P' | '1080P' | '2K'
+  fitMode?: 'cover' | 'contain'
   voiceProvider?: string
   videoProvider?: string
   musicProvider?: string
@@ -51,6 +62,7 @@ export interface StoryboardShot {
   duration: number
   sceneKey: string
   sceneType?: string
+  cameraMovement?: string
   transition?: string
   imageUrl?: string
   videoUrl?: string
@@ -82,12 +94,28 @@ export interface GenerateTask {
   completedAt?: string
   shots: StoryboardShot[]
   videoUrl?: string
+  coverUrl?: string
   videoReady?: boolean
   renderOutdated?: boolean
   renderJobId?: number
+  currentScene?: number | null
+  totalScenes?: number
+  scenePhase?: string
   estimatedSizeMb?: number
   backendSynced?: boolean
   error?: string
+}
+
+export interface MediaJob {
+  id: number
+  jobType?: string
+  status: string
+  progress?: number | null
+  message?: string | null
+  errorMessage?: string | null
+  currentScene?: number | null
+  totalScenes?: number | null
+  scenePhase?: string | null
 }
 
 export interface AssetItem {

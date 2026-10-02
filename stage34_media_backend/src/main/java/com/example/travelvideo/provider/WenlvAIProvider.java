@@ -126,6 +126,14 @@ public class WenlvAIProvider implements AIProvider {
             String duration,
             String customMaterials) {
 
+        return generateFullStoryboard(city, scenicSpot, theme, targetAudience, videoStyle,
+                duration, customMaterials, "16:9");
+    }
+
+    public GenerateResponseDto generateFullStoryboard(
+            String city, String scenicSpot, String theme, String targetAudience, String videoStyle,
+            String duration, String customMaterials, String aspectRatio) {
+
         GenerateRequestDto requestDto = new GenerateRequestDto();
         requestDto.setCity(city);
         requestDto.setScenicSpot(scenicSpot != null ? scenicSpot : "");
@@ -134,6 +142,7 @@ public class WenlvAIProvider implements AIProvider {
         requestDto.setVideoStyle(videoStyle);
         requestDto.setDuration(duration);
         requestDto.setCustomMaterials(customMaterials != null ? customMaterials : "");
+        requestDto.setAspectRatio(aspectRatio);
 
         String url = apiProperties.getBaseUrl() + apiProperties.getGeneratePath();
 

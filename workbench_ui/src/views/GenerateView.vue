@@ -10,6 +10,7 @@ import { useTaskStore } from '@/stores/tasks'
 import { mapAsset, useAssetStore } from '@/stores/assets'
 import SceneThumb from '@/components/SceneThumb.vue'
 import { checkText } from '@/utils/safety'
+import { outputLabel, outputStyle } from '@/utils/videoOutput'
 
 const router = useRouter()
 const taskStore = useTaskStore()
@@ -22,11 +23,13 @@ const libraryImages = ref<AssetItem[]>([])
 const libraryPage = ref(1)
 const libraryTotal = ref(0)
 const libraryLoading = ref(false)
+const submitting = ref(false)
+const durationChoices = [15, 30, 60, 90, 180]
 type AssetCategoryKey = 'city' | 'scenic'
 
 const assetCategories: Array<{ key: AssetCategoryKey; label: string; description: string; options: string[] }> = [
-  { key: 'city', label: '城市', description: '城市形象素材', options: cities },
-  { key: 'scenic', label: '场景', description: '景区场景素材', options: scenicSites.map((site) => site.name) }
+  { key: 'city', label: '城市宣传', description: '介绍一座城市', options: cities },
+  { key: 'scenic', label: '景区介绍', description: '聚焦一个景区', options: scenicSites.map((site) => site.name) }
 ]
 
 const form = reactive<GenerateParams>({
@@ -36,8 +39,11 @@ const form = reactive<GenerateParams>({
   audience: '年轻人',
   style: '唯美抒情',
   duration: 30,
+  aspectRatio: '16:9',
+  outputResolution: '720P',
+  fitMode: 'cover',
   voiceProvider: 'edge',
-  videoProvider: 'local',
+  videoProvider: 'comfyui-cloud-new',
   musicProvider: 'none',
   musicPrompt: '',
   dialogue: '',
@@ -47,17 +53,28 @@ const form = reactive<GenerateParams>({
 const mediaOptions = ref<MediaOptions | null>(null)
 const mediaOptionsError = ref('')
 
-onMounted(async () => {
+async function loadMediaOptions() {
+  mediaOptionsError.value = ''
   try {
     const options = await fetchMediaOptions()
     mediaOptions.value = options
+    if (!options.outputFormats) {
+      mediaOptions.value = null
+      throw new Error('请更新并重启后端以加载画幅配置')
+    }
+    form.aspectRatio = options.outputFormats.defaultAspectRatio
+    form.outputResolution = options.outputFormats.defaultResolution
+    form.fitMode = options.outputFormats.defaultFitMode
     form.voiceProvider = options.defaultVoiceProvider
     form.videoProvider = options.defaultVideoProvider
     form.musicProvider = options.defaultMusicProvider
-  } catch {
-    mediaOptionsError.value = '服务选项加载失败，请刷新页面后重试'
+  } catch (error) {
+    mediaOptions.value = null
+    mediaOptionsError.value = error instanceof Error && error.message.includes('更新并重启后端')
+      ? error.message : '服务选项加载失败，请检查后端连接后重试'
   }
-})
+}
+onMounted(loadMediaOptions)
 
 const activeAssetCategory = ref<AssetCategoryKey>('city')
 const selectedAssetValues = reactive<Record<AssetCategoryKey, string>>({
@@ -71,7 +88,10 @@ const activeAssetValue = computed({
   set: (value: string) => {
     selectedAssetValues[activeAssetCategory.value] = value
     if (activeAssetCategory.value === 'city') form.city = value
-    if (activeAssetCategory.value === 'scenic') form.scenic = value
+    if (activeAssetCategory.value === 'scenic') {
+      form.scenic = value
+      form.city = scenicSites.find((site) => site.name === value)?.city || ''
+    }
   }
 })
 
@@ -83,9 +103,19 @@ const selectedVideoLabel = computed(() => mediaOptions.value?.videoProviders
   .find((option) => option.id === form.videoProvider)?.label ?? '加载中')
 const selectedMusicLabel = computed(() => mediaOptions.value?.musicProviders
   .find((option) => option.id === form.musicProvider)?.label ?? '加载中')
+const selectedVideoDescription = computed(() => mediaOptions.value?.videoProviders
+  .find((option) => option.id === form.videoProvider)?.description ?? '')
+const generationSubject = computed(() => activeAssetValue.value || '请选择城市或景区')
 
 function selectAssetCategory(category: AssetCategoryKey) {
   activeAssetCategory.value = category
+  if (category === 'city') {
+    form.city = selectedAssetValues.city
+    form.scenic = ''
+  } else {
+    form.scenic = selectedAssetValues.scenic
+    form.city = scenicSites.find((site) => site.name === form.scenic)?.city || ''
+  }
 }
 
 function assetOptionLabel(category: AssetCategoryKey, value: string) {
@@ -159,6 +189,7 @@ watch(libraryPage, () => {
 })
 
 async function submit() {
+  if (submitting.value) return
   if (uploadingCount.value > 0) {
     ElMessage.warning('请等待素材上传完成')
     return
@@ -174,7 +205,7 @@ async function submit() {
     return
   }
   if (!activeAssetValue.value) {
-    ElMessage.warning(`请选择「${activeAssetCategoryInfo.value.label}」下的具体目录`)
+    ElMessage.warning(activeAssetCategory.value === 'city' ? '请选择城市' : '请选择景区')
     return
   }
   const findings = checkText(`${form.city}${form.scenic}${form.theme}${form.audience}${form.style}${form.dialogue}${form.musicPrompt || ''}`)
@@ -182,139 +213,60 @@ async function submit() {
     ElMessage.error('生成参数未通过内容安全预检，请修改后重试')
     return
   }
+  submitting.value = true
   try {
     const id = await taskStore.createTask({ ...form })
     void taskStore.renderVideoForTask(id)
-    ElMessage.success(`任务 ${id} 已提交，开始完整生成`)
+    ElMessage.success('任务已提交，可在任务中心查看生成进度')
     router.push('/tasks')
   } catch (error: any) {
-    ElMessage.error(error?.message || 'Stage2 文案分镜生成失败')
+    ElMessage.error(error?.message || '文案与分镜生成失败，请重试')
+  } finally {
+    submitting.value = false
   }
 }
 </script>
 
 <template>
-  <div class="page">
-    <div class="two-col">
-      <section class="band">
-        <div class="band-title">
-          <div>
-            <h2>视频生成参数</h2>
-            <p class="sub">填写需求后一键提交，系统将按全链路自动生成短视频</p>
-          </div>
-        </div>
-        <p class="muted">系统会检查生成参数和已选上传素材的授权状态；图片水印能力请在合规中心查看。</p>
-        <el-form label-position="top" class="param-form">
+  <div class="page generate-page">
+    <div class="generate-heading">
+      <div><h1>创建视频</h1><p>先填写视频需求，再选择输出规格和生成服务。</p></div>
+      <span class="heading-note">提交后可在任务中心查看进度</span>
+    </div>
+    <el-alert v-if="mediaOptionsError" :title="mediaOptionsError" type="error" :closable="false" show-icon class="options-error">
+      <el-button link type="primary" @click="loadMediaOptions">重新加载服务选项</el-button>
+    </el-alert>
+    <div class="generate-layout">
+      <el-form id="video-generation-form" label-position="top" class="param-form" :disabled="submitting" @submit.prevent="submit">
+        <fieldset class="band form-section">
+          <legend class="sr-only">视频需求</legend>
+          <div class="section-heading"><span class="section-number">1</span><div><h2>视频需求</h2><p>选择介绍对象，填写内容与风格。</p></div></div>
+          <el-form-item label="介绍对象">
+            <el-radio-group v-model="activeAssetCategory" aria-label="介绍对象" @change="selectAssetCategory(activeAssetCategory)">
+              <el-radio-button v-for="category in assetCategories" :key="category.key" :value="category.key">{{ category.label }}</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item :label="activeAssetCategory === 'city' ? '城市' : '景区'">
+            <el-select v-model="activeAssetValue" filterable :placeholder="activeAssetCategory === 'city' ? '搜索或选择城市' : '搜索或选择景区'">
+              <el-option v-for="item in activeAssetOptions" :key="item" :label="assetOptionLabel(activeAssetCategory, item)" :value="item" />
+            </el-select>
+            <span v-if="activeAssetCategory === 'scenic' && form.city" class="field-help">所属城市：{{ form.city }}</span>
+          </el-form-item>
           <div class="form-grid">
-            <div class="asset-hierarchy-panel">
-              <div class="asset-hierarchy-heading">
-                <div>
-                  <strong>素材一级分类</strong>
-                  <span>先选分类，再选下一级目录</span>
-                </div>
-                <span class="asset-hierarchy-path">city / scenic</span>
-              </div>
-              <div class="asset-category-tabs" role="tablist" aria-label="素材一级分类">
-                <button
-                  v-for="category in assetCategories"
-                  :key="category.key"
-                  type="button"
-                  class="asset-category-tab"
-                  :class="{ active: activeAssetCategory === category.key }"
-                  role="tab"
-                  :aria-selected="activeAssetCategory === category.key"
-                  @click="selectAssetCategory(category.key)"
-                >
-                  <strong>{{ category.label }}</strong>
-                  <span>{{ category.description }}</span>
-                </button>
-              </div>
-              <el-form-item :label="`${activeAssetCategoryInfo.label}下一级目录`" class="asset-child-field">
-                <el-select v-model="activeAssetValue" filterable :placeholder="`选择${activeAssetCategoryInfo.label}目录`">
-                  <el-option
-                    v-for="item in activeAssetOptions"
-                    :key="item"
-                    :label="assetOptionLabel(activeAssetCategory, item)"
-                    :value="item"
-                  />
-                </el-select>
-              </el-form-item>
-              <div class="asset-selection-summary">
-                当前选择：<strong>{{ activeAssetValue || `未选择${activeAssetCategoryInfo.label}目录` }}</strong>
-              </div>
-            </div>
-            <el-form-item label="视频主题">
-              <el-select v-model="form.theme" placeholder="选择主题">
-                <el-option v-for="theme in themes" :key="theme" :label="theme" :value="theme" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="视频风格">
-              <el-select v-model="form.style" placeholder="选择风格">
-                <el-option v-for="style in styles" :key="style" :label="style" :value="style" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="目标人群">
-              <el-select v-model="form.audience" placeholder="选择人群">
-                <el-option v-for="audience in audiences" :key="audience" :label="audience" :value="audience" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="目标时长">
-              <el-input-number v-model="form.duration" :min="15" :max="180" :step="15" class="duration-input" />
-              <span class="muted duration-suffix">秒</span>
-            </el-form-item>
-            <el-form-item label="配音服务">
-              <el-select v-model="form.voiceProvider" :disabled="!mediaOptions" placeholder="选择配音服务">
-                <el-option
-                  v-for="option in mediaOptions?.voiceProviders ?? []"
-                  :key="option.id"
-                  :label="option.available ? option.label : `${option.label}（${option.description}）`"
-                  :value="option.id"
-                  :disabled="!option.available"
-                />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="视频生成服务">
-              <el-select v-model="form.videoProvider" :disabled="!mediaOptions" placeholder="选择视频生成服务">
-                <el-option
-                  v-for="option in mediaOptions?.videoProviders ?? []"
-                  :key="option.id"
-                  :label="option.available ? option.label : `${option.label}（${option.description}）`"
-                  :value="option.id"
-                  :disabled="!option.available"
-                />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="背景音乐服务">
-              <el-select v-model="form.musicProvider" :disabled="!mediaOptions" placeholder="选择背景音乐服务">
-                <el-option
-                  v-for="option in mediaOptions?.musicProviders ?? []"
-                  :key="option.id"
-                  :label="option.available ? option.label : `${option.label}（${option.description}）`"
-                  :value="option.id"
-                  :disabled="!option.available"
-                />
-              </el-select>
-            </el-form-item>
+            <el-form-item label="视频主题"><el-select v-model="form.theme"><el-option v-for="theme in themes" :key="theme" :label="theme" :value="theme" /></el-select></el-form-item>
+            <el-form-item label="视频风格"><el-select v-model="form.style"><el-option v-for="style in styles" :key="style" :label="style" :value="style" /></el-select></el-form-item>
+            <el-form-item label="目标人群"><el-select v-model="form.audience"><el-option v-for="audience in audiences" :key="audience" :label="audience" :value="audience" /></el-select></el-form-item>
+            <el-form-item label="目标时长"><el-select v-model="form.duration"><el-option v-for="seconds in durationChoices" :key="seconds" :label="seconds === 180 ? '3 分钟' : `${seconds} 秒`" :value="seconds" /></el-select></el-form-item>
           </div>
-          <el-form-item v-if="form.musicProvider !== 'none'" label="背景音乐描述（可选）">
-            <el-input v-model="form.musicPrompt" type="textarea" :rows="2" maxlength="300"
-              placeholder="留空则使用阶段二生成的首条配乐建议；建议写明风格、乐器和情绪" />
+          <el-form-item label="对白或补充要求（可选）" class="last-field">
+            <el-input v-model="form.dialogue" type="textarea" :rows="3" resize="vertical" maxlength="300" show-word-limit placeholder="例如：突出适合亲子游的路线，语气轻松；留空则自动生成文案" class="dialogue-input" />
           </el-form-item>
-          <p class="muted media-hint">服务仅在创建任务时选择；重试会沿用原选择。</p>
-          <p v-if="mediaOptionsError" class="media-error">{{ mediaOptionsError }}</p>
-          <el-form-item label="对话栏">
-            <el-input
-              v-model="form.dialogue"
-              type="textarea"
-              :rows="4"
-              resize="none"
-              maxlength="300"
-              show-word-limit
-              placeholder="输入视频对白或补充需求，提交后将参与文案与分镜生成"
-              class="dialogue-input"
-            />
-          </el-form-item>
-          <el-form-item label="自定义素材（可选）">
+        </fieldset>
+
+        <details class="band form-section materials-section">
+          <summary class="materials-summary"><span class="section-number">2</span><div><h2>自定义素材 <span class="optional-label">可选</span></h2><p>{{ form.customAssets.length ? `已选用 ${form.customAssets.length} 张图片` : '使用自己的图片，或从素材库选择' }}</p></div><span class="expand-label">展开 / 收起</span></summary>
+          <div class="materials-content">
+          <el-form-item label="上传素材">
             <div class="custom-assets-field">
               <el-input v-model="sourceInput" placeholder="上传前填写素材来源，供授权校验" clearable class="asset-source-input" />
               <el-upload
@@ -327,12 +279,12 @@ async function submit() {
                 class="upload-box"
               >
                 <el-icon class="upload-icon"><UploadFilled /></el-icon>
-                <div class="upload-text">拖拽素材到这里，或点击选择</div>
+                <div class="upload-text">拖拽文件到这里，或点击上传</div>
                 <template #tip>
                   <div class="muted upload-tip">支持 PNG/JPG/WebP、MP3/WAV/AAC、MP4/MOV/WebM；上传后保存到素材库，已授权图片优先用于本次分镜</div>
                 </template>
               </el-upload>
-              <el-button link type="primary" class="choose-saved-image" @click="openImagePicker">从素材库选择已授权图片</el-button>
+              <el-button link type="primary" class="choose-saved-image" :disabled="submitting" @click="openImagePicker">从素材库选择已授权图片</el-button>
               <p v-if="uploadingCount" class="muted upload-status">正在保存 {{ uploadingCount }} 个素材…</p>
               <div v-if="uploadedAssets.length" class="uploaded-assets">
                 <div v-for="asset in uploadedAssets" :key="asset.id" class="uploaded-asset">
@@ -352,49 +304,62 @@ async function submit() {
               </div>
             </div>
           </el-form-item>
-          <el-button type="primary" size="large" class="submit-btn" :icon="MagicStick" :disabled="!mediaOptions || uploadingCount > 0" @click="submit">
-            一键生成短视频
-          </el-button>
-        </el-form>
-      </section>
 
-      <section class="band preview-band">
-        <div class="band-title">
-          <div>
-            <h2>方案预览</h2>
-            <p class="sub">{{ activeAssetCategoryInfo.label }} · {{ activeAssetValue || '请选择下一级目录' }}</p>
           </div>
-        </div>
-        <SceneThumb :scene-key="selectedSite.sceneKey" :label="`${form.scenic} · ${form.style}`" class="preview-scene" />
-        <div class="preview-meta">
-          <div class="meta-item">
-            <span class="meta-label">目标时长</span>
-            <strong>{{ form.duration }} 秒</strong>
+        </details>
+
+        <fieldset class="band form-section output-section">
+          <legend class="sr-only">输出设置</legend>
+          <div class="section-heading"><span class="section-number">3</span><div><h2>输出设置</h2><p>选择视频画幅、分辨率和画面适配方式。</p></div></div>
+          <div class="form-grid">
+            <el-form-item label="宽高比"><el-select v-model="form.aspectRatio" :disabled="!mediaOptions"><el-option v-for="option in mediaOptions?.outputFormats?.aspectRatios ?? []" :key="option.id" :label="option.label" :value="option.id" /></el-select></el-form-item>
+            <el-form-item label="输出分辨率"><el-select v-model="form.outputResolution" :disabled="!mediaOptions"><el-option v-for="option in mediaOptions?.outputFormats?.resolutions ?? []" :key="option" :label="option === '2K' ? '2K 超清' : option" :value="option" /></el-select></el-form-item>
+            <el-form-item label="画面适配方式" class="full-field last-field"><el-select v-model="form.fitMode" :disabled="!mediaOptions"><el-option v-for="option in mediaOptions?.outputFormats?.fitModes ?? []" :key="option.id" :label="option.label" :value="option.id" /></el-select><span class="field-help">{{ form.fitMode === 'contain' ? '保留完整画面，比例不一致时添加黑边。' : '填满视频画幅，比例不一致时裁去画面边缘。' }}</span></el-form-item>
           </div>
-          <div class="meta-item">
-            <span class="meta-label">预估分镜</span>
-            <strong>{{ previewShotCount }} 个</strong>
+          <p class="output-note">{{ outputLabel(form) }}<span>画幅示意可在右侧查看，清晰度取决于素材与生成服务。</span></p>
+        </fieldset>
+
+        <fieldset class="band form-section service-section">
+          <legend class="sr-only">生成服务</legend>
+          <div class="section-heading"><span class="section-number">4</span><div><h2>生成服务</h2><p>未配置的服务不可选择，重试时沿用本次选择。</p></div></div>
+          <el-form-item label="视频生成服务">
+            <el-select v-model="form.videoProvider" :disabled="!mediaOptions" placeholder="选择视频生成服务" popper-class="media-provider-popup">
+              <el-option v-for="option in mediaOptions?.videoProviders ?? []" :key="option.id" :label="option.available ? option.label : `${option.label}（未配置）`" :value="option.id" :disabled="!option.available"><span>{{ option.label }}</span><small>{{ option.available ? option.description : `未配置 · ${option.description}` }}</small></el-option>
+            </el-select>
+            <span v-if="selectedVideoDescription" class="field-help">{{ selectedVideoDescription }}</span>
+          </el-form-item>
+          <div class="form-grid">
+            <el-form-item label="配音服务"><el-select v-model="form.voiceProvider" :disabled="!mediaOptions" placeholder="选择配音服务"><el-option v-for="option in mediaOptions?.voiceProviders ?? []" :key="option.id" :label="option.available ? option.label : `${option.label}（未配置）`" :value="option.id" :disabled="!option.available" /></el-select></el-form-item>
+            <el-form-item label="背景音乐服务"><el-select v-model="form.musicProvider" :disabled="!mediaOptions" placeholder="选择背景音乐服务"><el-option v-for="option in mediaOptions?.musicProviders ?? []" :key="option.id" :label="option.available ? option.label : `${option.label}（未配置）`" :value="option.id" :disabled="!option.available" /></el-select></el-form-item>
           </div>
-          <div class="meta-item">
-            <span class="meta-label">目标人群</span>
-            <strong>{{ form.audience }}</strong>
-          </div>
-        </div>
-        <div class="dialogue-preview" :class="{ empty: !form.dialogue.trim() }">
-          <span class="dialogue-label">对话栏</span>
-          <p>{{ form.dialogue.trim() || '未填写自定义对话，将使用系统生成文案' }}</p>
-        </div>
-        <p class="muted provider-preview">配音：{{ selectedVoiceLabel }} · 视频：{{ selectedVideoLabel }} · 配乐：{{ selectedMusicLabel }}</p>
-        <div class="compliance-strip"><span>高风险文本和画面提示词会由后端拦截；水印与素材来源请在合规中心核验。</span></div>
-        <ol class="pipeline">
-          <li>RAG 检索浙江文旅真实素材</li>
-          <li>LLM 生成文案与结构化分镜</li>
-          <li>准备本地或 RAG 图片素材</li>
-          <li>按所选服务生成配音、视频与背景音乐，FFmpeg 合成 MP4</li>
-        </ol>
-      </section>
+          <el-form-item v-if="form.musicProvider !== 'none'" label="背景音乐描述（可选）" class="last-field"><el-input v-model="form.musicPrompt" type="textarea" :rows="2" maxlength="300" placeholder="例如：轻柔的国风音乐，以古筝为主；留空则自动推荐" /></el-form-item>
+          <p v-else class="field-help music-note">不额外生成背景音乐时，有原生音轨的视频片段仍会保留原声。</p>
+        </fieldset>
+      </el-form>
+
+      <aside class="band preview-band" aria-label="当前生成方案">
+        <div class="band-title"><div><h2>当前方案</h2><p class="sub">{{ generationSubject }} · {{ form.style }}</p></div><el-tag size="small" effect="plain">{{ form.duration === 180 ? '3 分钟' : `${form.duration} 秒` }}</el-tag></div>
+        <div class="preview-frame" :style="outputStyle(form)"><SceneThumb :scene-key="selectedSite.sceneKey" :aspect-ratio="form.aspectRatio" :label="`${generationSubject} · ${form.style}`" class="preview-scene" /></div>
+        <p class="preview-note">画幅示意，实际画面以生成结果为准</p>
+        <dl class="scheme-summary">
+          <div><dt>输出规格</dt><dd>{{ outputLabel(form) }}</dd></div>
+          <div><dt>视频主题</dt><dd>{{ form.theme }}</dd></div>
+          <div><dt>目标人群</dt><dd>{{ form.audience }}</dd></div>
+          <div><dt>预计镜头</dt><dd>约 {{ previewShotCount }} 个，以实际生成为准</dd></div>
+          <div><dt>选用素材</dt><dd>{{ form.customAssets.length ? `${form.customAssets.length} 张已授权图片` : '自动匹配图片素材' }}</dd></div>
+          <div><dt>视频服务</dt><dd>{{ selectedVideoLabel }}</dd></div>
+          <div><dt>配音服务</dt><dd>{{ selectedVoiceLabel }}</dd></div>
+          <div><dt>背景音乐</dt><dd>{{ selectedMusicLabel }}</dd></div>
+        </dl>
+        <div v-if="form.dialogue.trim()" class="dialogue-preview"><span>补充要求</span><p>{{ form.dialogue.trim() }}</p></div>
+        <p class="scheme-tip">上传素材需完成授权审核后才能参与生成。可在合规中心查看审核状态。</p>
+      </aside>
     </div>
-    <el-dialog v-model="imagePickerOpen" title="选择素材库图片" width="760px">
+    <footer class="submit-bar">
+      <div class="submit-summary"><strong>{{ submitting ? '正在创建任务与生成分镜…' : generationSubject }}</strong><span>{{ submitting ? '请稍候，创建完成后会进入任务中心。' : `${form.duration === 180 ? '3 分钟' : `${form.duration} 秒`} · ${form.aspectRatio} · ${form.outputResolution}` }}</span></div>
+      <el-button type="primary" size="large" native-type="submit" form="video-generation-form" class="submit-btn" :icon="MagicStick" :loading="submitting" :disabled="!mediaOptions || uploadingCount > 0 || submitting">{{ submitting ? '正在创建任务' : '生成短视频' }}</el-button>
+    </footer>
+    <el-dialog v-model="imagePickerOpen" title="选择素材库图片" width="min(760px, calc(100vw - 24px))">
       <div v-if="libraryLoading" class="empty-tip">正在加载凭证已审核图片…</div>
       <div v-else-if="!libraryImages.length" class="empty-tip">暂无凭证已审核图片，可先上传并完成审核</div>
       <div v-else class="saved-image-grid">
@@ -412,399 +377,82 @@ async function submit() {
 </template>
 
 <style scoped>
-.param-form {
-  margin-top: 4px;
-}
+.generate-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.generate-heading h1 { margin: 0; font-size: 20px; }
+.generate-heading p { margin: 6px 0 0; color: var(--muted); line-height: 1.6; }
+.heading-note { color: var(--muted); font-size: 12px; }
+.generate-layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 18px; align-items: start; }
+.param-form { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.form-section { position: relative; margin: 0; min-width: 0; padding: 22px; }
+.section-heading { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 20px; }
+.section-heading h2, .materials-summary h2 { margin: 0; font-size: 16px; }
+.section-heading p, .materials-summary p { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.section-number { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: 0 0 28px; border-radius: 8px; background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.sr-only { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }
+.full-field { grid-column: 1 / -1; }
+.param-form :deep(.el-form-item) { margin-bottom: 20px; }
+.param-form :deep(.el-form-item__label) { font-weight: 500; line-height: 20px; padding: 0; margin-bottom: 8px; }
+.param-form :deep(.el-select) { width: 100%; }
+.param-form :deep(.el-select__wrapper), .param-form :deep(.el-input__wrapper) { min-height: 40px; }
+.param-form :deep(.last-field) { margin-bottom: 0; }
+.field-help { display: block; width: 100%; margin-top: 7px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.output-note { margin: 14px 0 0; padding: 12px; background: #f5f8f8; border-radius: 8px; color: var(--primary); font-size: 12px; line-height: 1.7; }
+.output-note span { display: block; color: var(--muted); }
+.materials-summary { display: flex; align-items: center; gap: 12px; cursor: pointer; list-style: none; }
+.materials-summary::-webkit-details-marker { display: none; }
+.optional-label { color: var(--muted); font-size: 12px; font-weight: 400; margin-left: 6px; }
+.expand-label { margin-left: auto; color: var(--primary); white-space: nowrap; font-size: 12px; }
+.materials-content { margin-top: 20px; }
+.custom-assets-field, .upload-box, .asset-source-input { width: 100%; }
+.asset-source-input { margin-bottom: 10px; }
+.upload-box :deep(.el-upload) { width: 100%; }
+.upload-box :deep(.el-upload-dragger) { padding: 22px 16px; }
+.upload-icon { font-size: 32px; color: var(--primary); margin-bottom: 8px; }
+.upload-text { line-height: 1.6; }
+.upload-tip { margin-top: 8px; font-size: 12px; line-height: 1.6; }
+.choose-saved-image { margin-top: 10px; }
+.upload-status { font-size: 12px; }
+.uploaded-assets { display: grid; gap: 10px; margin-top: 12px; }
+.uploaded-asset { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; border: 1px solid var(--line); padding: 10px; border-radius: 8px; }
+.uploaded-asset img, .uploaded-asset video { width: 100px; height: 70px; object-fit: contain; background: #f5f7f8; border-radius: 6px; }
+.uploaded-asset audio { width: 180px; max-width: 100%; height: 34px; }
+.uploaded-asset-info { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 100px; font-size: 12px; }
+.uploaded-asset-info strong { overflow-wrap: anywhere; }
+.music-note { margin-bottom: 0; }
+.preview-band { position: sticky; top: 18px; min-width: 0; }
+.preview-band .band-title { align-items: flex-start; gap: 10px; }
+.preview-band .sub { margin-bottom: 0; overflow-wrap: anywhere; }
+.preview-frame { width: min(100%, var(--project-preview-width, 100%)); max-height: 260px; aspect-ratio: var(--project-aspect-ratio, 16 / 9); margin: 0 auto; overflow: hidden; border-radius: 8px; }
+.preview-frame:has(.preview-scene) { width: min(100%, calc(260px * var(--project-aspect-ratio, 16 / 9))); }
+.preview-scene { width: 100%; height: 100%; display: block; }
+.preview-note { text-align: center; margin: 8px 0 16px; color: var(--muted); font-size: 11px; }
+.scheme-summary { display: flex; flex-direction: column; gap: 12px; margin: 0; font-size: 12px; }
+.scheme-summary > div { display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 12px; line-height: 1.6; }
+.scheme-summary dt { color: var(--muted); }
+.scheme-summary dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.dialogue-preview { margin-top: 16px; padding: 10px 12px; background: #f5f8f8; border-radius: 8px; font-size: 12px; }
+.dialogue-preview span { color: var(--muted); }
+.dialogue-preview p { margin: 5px 0 0; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.scheme-tip { margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.7; }
+.submit-bar { position: sticky; bottom: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 -3px 12px rgba(31,42,46,.05); }
+.submit-summary { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.submit-summary span { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.submit-btn { min-width: 180px; margin-left: 0; }
+.saved-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
+.saved-image-choice { display: flex; flex-direction: column; gap: 7px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; cursor: pointer; text-align: left; }
+.saved-image-choice:disabled { opacity: .5; cursor: not-allowed; }
+.saved-image-choice img { width: 100%; height: 100px; object-fit: cover; border-radius: 5px; }
+.saved-image-name { font-size: 12px; overflow-wrap: anywhere; }
+.saved-image-choice .muted { font-size: 12px; }
+.picker-pagination { margin-top: 16px; }
+@media (max-width: 1250px) { .generate-layout { grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; } .form-section { padding: 18px; } }
+@media (max-width: 1100px) { .generate-layout { grid-template-columns: minmax(0, 1fr); } .preview-band { position: static; } .heading-note { display: none; } }
+@media (max-width: 720px) { .form-grid { grid-template-columns: minmax(0, 1fr); } .form-section { padding: 16px; } .full-field { grid-column: auto; } .submit-bar { padding: 12px; flex-wrap: wrap; } .submit-btn { width: 100%; } .expand-label { font-size: 11px; } }
+</style>
 
-.media-hint {
-  margin: 0 0 16px;
-}
-
-.media-error {
-  color: var(--danger);
-  margin: 0 0 16px;
-}
-
-.provider-preview {
-  margin: 0 0 12px;
-}
-
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0 16px;
-}
-
-.asset-hierarchy-panel {
-  grid-column: 1 / -1;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: #fbfcfb;
-  padding: 12px;
-  margin-bottom: 4px;
-}
-
-.asset-hierarchy-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-
-.asset-hierarchy-heading strong {
-  display: block;
-  font-size: 14px;
-}
-
-.asset-hierarchy-heading span {
-  display: block;
-  color: var(--muted);
-  font-size: 12px;
-  margin-top: 3px;
-}
-
-.asset-hierarchy-path {
-  flex: 0 0 auto;
-  padding: 4px 8px;
-  border-radius: 999px;
-  background: var(--primary-soft);
-  color: var(--primary);
-  font-size: 11px !important;
-  margin-top: 0 !important;
-}
-
-.asset-category-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.asset-category-tab {
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 9px 10px;
-  background: #fff;
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color .2s, background .2s, color .2s;
-}
-
-.asset-category-tab:hover,
-.asset-category-tab.active {
-  border-color: var(--primary);
-  background: var(--primary-soft);
-  color: var(--primary);
-}
-
-.asset-category-tab strong,
-.asset-category-tab span {
-  display: block;
-}
-
-.asset-category-tab strong {
-  font-size: 13px;
-}
-
-.asset-category-tab span {
-  margin-top: 3px;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.asset-category-tab.active span {
-  color: var(--primary);
-  opacity: .8;
-}
-
-.asset-child-field {
-  margin-bottom: 6px;
-}
-
-.asset-selection-summary {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.asset-selection-summary strong {
-  color: var(--text);
-}
-
-.duration-input {
-  width: 140px;
-}
-
-.duration-suffix {
-  margin-left: 8px;
-}
-
-.upload-box {
-  width: 100%;
-}
-
-.custom-assets-field {
-  width: 100%;
-}
-
-.asset-source-input {
-  margin-bottom: 10px;
-}
-
-.choose-saved-image {
-  margin-top: 8px;
-}
-
-.saved-image-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 10px;
-}
-
-.saved-image-choice {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  text-align: left;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #fff;
-  padding: 7px;
-  cursor: pointer;
-  min-width: 0;
-}
-
-.saved-image-choice:hover:not(:disabled) {
-  border-color: var(--primary);
-}
-
-.saved-image-choice:disabled {
-  cursor: not-allowed;
-  opacity: .6;
-}
-
-.saved-image-choice img {
-  width: 100%;
-  aspect-ratio: 16 / 10;
-  object-fit: cover;
-  border-radius: 5px;
-}
-
-.saved-image-name {
-  width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.picker-pagination {
-  justify-content: flex-end;
-  margin-top: 14px;
-}
-
-.upload-status {
-  margin: 8px 0;
-}
-
-.uploaded-assets {
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.uploaded-asset {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 8px;
-}
-
-.uploaded-asset img,
-.uploaded-asset video {
-  width: 84px;
-  height: 56px;
-  object-fit: cover;
-  border-radius: 5px;
-  flex: 0 0 auto;
-}
-
-.uploaded-asset audio {
-  width: 160px;
-  max-width: 40%;
-}
-
-.uploaded-asset-info {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  line-height: 1.4;
-}
-
-.uploaded-asset-info strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.upload-icon {
-  font-size: 40px;
-  color: var(--primary);
-}
-
-.upload-text {
-  margin-top: 8px;
-  font-size: 14px;
-  color: var(--text);
-}
-
-.upload-tip {
-  font-size: 12px;
-  margin-top: 6px;
-}
-
-.dialogue-input {
-  width: 100%;
-}
-
-.submit-btn {
-  width: 100%;
-  margin-top: 6px;
-}
-
-.strategy-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 16px;
-}
-
-.strategy-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 12px 14px;
-}
-
-.strategy-item strong {
-  font-size: 14px;
-}
-
-.strategy-item p {
-  font-size: 12px;
-  margin: 4px 0 0;
-}
-
-.compliance-strip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #fdf3e3;
-  color: #92610a;
-  font-size: 13px;
-  margin-bottom: 10px;
-}
-
-.compliance-strip.locked {
-  background: var(--primary-soft);
-  color: var(--primary);
-}
-
-.preview-scene {
-  height: 220px;
-}
-
-.preview-meta {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin: 14px 0;
-}
-
-.meta-item {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.meta-label {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.meta-item strong {
-  font-size: 15px;
-}
-
-.dialogue-preview {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--primary-soft);
-  padding: 10px 12px;
-  margin-bottom: 10px;
-}
-
-.dialogue-preview.empty {
-  background: #f7f9f8;
-  color: var(--muted);
-}
-
-.dialogue-label {
-  font-size: 12px;
-  color: var(--muted);
-  display: block;
-  margin-bottom: 4px;
-}
-
-.dialogue-preview p {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text);
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.pipeline {
-  margin: 0;
-  padding-left: 20px;
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 2;
-}
-
-@media (min-width: 721px) and (max-width: 980px) {
-  .form-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 720px) {
-  .form-grid {
-    grid-template-columns: 1fr;
-  }
-  .strategy-row {
-    grid-template-columns: 1fr;
-  }
-  .asset-hierarchy-heading {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-  .asset-category-tabs {
-    grid-template-columns: 1fr;
-  }
-}
+<style>
+.media-provider-popup .el-select-dropdown__item { height: auto; min-height: 40px; padding-top: 9px; padding-bottom: 9px; line-height: 1.6; white-space: normal; }
+.media-provider-popup .el-select-dropdown__item span { display: block; }
+.media-provider-popup .el-select-dropdown__item small { display: block; font-size: 11px; font-weight: 400; color: #6b7a80; }
 </style>

@@ -102,6 +102,8 @@ public class WorkbenchController {
                 ? List.of() : request.getSelectedAssetIds().stream().distinct().toList();
         assetCatalogService.requireReviewedImages(selectedAssetIds);
         Project project = new Project();
+        new com.example.travelvideo.service.VideoOutputSettings(request.getAspectRatio(),
+                request.getOutputResolution(), request.getFitMode()).apply(project);
         project.setTitle(emptyToNull(request.getTitle()));
         project.setDestination(first(request.getDestination(), request.getCity()));
         project.setCity(request.getCity());
@@ -353,6 +355,8 @@ public class WorkbenchController {
         job.setStatus("QUEUED");
         job.setProgress(0);
         job.setMessage("等待启动");
+        job.setTotalScenes(projectService.storyboardCount(projectId));
+        job.setScenePhase("PREPARE");
         return job;
     }
 
@@ -376,6 +380,9 @@ public class WorkbenchController {
         private String duration;
         private String voiceProvider;
         private String videoProvider;
+        private String aspectRatio;
+        private String outputResolution;
+        private String fitMode;
         private String musicProvider;
         private String musicPrompt;
         private String customMaterials;

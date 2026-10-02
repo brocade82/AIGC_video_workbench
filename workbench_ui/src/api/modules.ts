@@ -1,5 +1,5 @@
 import { http } from './http'
-import type { MediaOptions } from '@/types'
+import type { MediaJob, MediaOptions } from '@/types'
 
 export async function fetchMediaOptions() {
   const response = await http.get<MediaOptions>('/workbench/media-options')
@@ -81,17 +81,17 @@ export async function regenerateStoryboard(projectId: number | string) {
 }
 
 export async function generateAssets(projectId: number | string) {
-  const response = await http.post<any>(`/workbench/projects/${projectId}/generate-media`)
+  const response = await http.post<MediaJob>(`/workbench/projects/${projectId}/generate-media`)
   return response.data
 }
 
 export async function renderVideo(projectId: number | string) {
-  const response = await http.post<any>(`/workbench/projects/${projectId}/render`)
+  const response = await http.post<MediaJob>(`/workbench/projects/${projectId}/render`)
   return response.data
 }
 
 export async function fetchJob(jobId: number | string) {
-  const response = await http.get<any>(`/workbench/jobs/${jobId}`)
+  const response = await http.get<MediaJob>(`/workbench/jobs/${jobId}`)
   return response.data
 }
 

@@ -50,6 +50,11 @@ public class Project {
 
     private String videoProvider;
 
+    /** 项目画幅与最终输出规格；旧项目为空时按 16:9、720P、裁切铺满处理。 */
+    private String aspectRatio;
+    private String outputResolution;
+    private String fitMode;
+
     private String musicProvider;
 
     /** 用户指定的全片配乐描述；为空时使用阶段二的配乐建议。 */

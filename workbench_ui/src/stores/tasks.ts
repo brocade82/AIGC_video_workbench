@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import type { GenerateParams, GenerateTask, StoryboardShot, TaskStage } from '@/types'
+import type { GenerateParams, GenerateTask, MediaJob, StoryboardShot, TaskStage } from '@/types'
 import { scenicSites } from '@/utils/mock'
+import { sortByCreationTime } from '@/utils/projectTime'
 import {
   createProject,
   deleteProject,
@@ -59,6 +60,9 @@ function paramsFrom(project: any): GenerateParams {
     duration: durationSeconds(project.duration),
     voiceProvider: project.voiceProvider || 'edge',
     videoProvider: project.videoProvider || 'local',
+    aspectRatio: project.aspectRatio || '16:9',
+    outputResolution: project.outputResolution || '720P',
+    fitMode: project.fitMode || 'cover',
     musicProvider: project.musicProvider || 'none',
     musicPrompt: project.musicPrompt || '',
     dialogue: project.customMaterials || '',
@@ -72,6 +76,7 @@ function shotFromRemote(remote: any, task: GenerateTask): StoryboardShot {
     id: String(remote.id),
     seq: remote.sceneNo,
     sceneType: remote.sceneType || '中景',
+    cameraMovement: remote.cameraMovement || '',
     transition: remote.transition || '切',
     script: remote.copywriting || remote.narration || '',
     visual: remote.visualPrompt || '',
@@ -99,25 +104,57 @@ function taskFromProject(project: any): GenerateTask {
   const params = paramsFrom(project)
   const ready = Boolean(project.resultVideoReady)
   const stage: TaskStage = ready ? 'compose' : 'script'
-  return {
+  const task: GenerateTask = {
     id: String(project.id),
-    serialNo: project.serialNo ?? Number(project.id),
+    serialNo: project.serialNo,
     projectId: Number(project.id),
     title: project.title || `${params.scenic} ${params.theme}短片`,
     params,
     status: ready ? 'completed' : projectStatusToTask(project.status),
     progress: ready ? 100 : 0,
+    totalScenes: project.storyboardCount || 0,
+    renderJobId: undefined,
+    currentScene: null,
+    scenePhase: undefined,
+    error: undefined,
     stage,
     stageLabel: ready
       ? (project.renderOutdated ? '分镜已修改，旧成片待更新' : '成片已就绪')
       : project.status === 'MEDIA_READY' ? '素材就绪' : '分镜就绪',
-    createdAt: project.createdAt || new Date().toISOString(),
+    createdAt: project.createdAt || '',
     shots: [],
     videoUrl: mediaUrl(project.resultVideoUrl, project.updatedAt),
+    coverUrl: mediaUrl(project.coverUrl, project.updatedAt),
     videoReady: ready,
     renderOutdated: Boolean(project.renderOutdated),
     backendSynced: true,
     estimatedSizeMb: Math.round(durationSeconds(project.duration) * 0.8)
+  }
+  if (project.latestJob) applyJobToTask(task, project.latestJob)
+  return task
+}
+
+function applyJobToTask(task: GenerateTask, job: MediaJob) {
+  task.error = undefined
+  task.renderJobId = job.id
+  task.currentScene = job.currentScene ?? null
+  task.totalScenes = job.totalScenes ?? task.totalScenes ?? task.shots.length
+  task.scenePhase = job.scenePhase || undefined
+  task.progress = Math.max(0, Math.min(100, job.progress ?? task.progress))
+  task.stageLabel = job.message || task.stageLabel
+  if (['RUNNING', 'QUEUED', 'PENDING'].includes(job.status)) {
+    task.status = job.status === 'RUNNING' ? 'running' : 'pending'
+    task.stage = job.jobType === 'WORKBENCH_VIDEO_RENDER'
+      || ['RENDER', 'COMPOSE', 'VALIDATE'].includes(job.scenePhase || '') ? 'compose'
+      : job.scenePhase === 'VOICE' ? 'audio' : 'image'
+    task.error = undefined
+  } else if (job.status === 'COMPLETED') {
+    task.status = 'completed'
+    task.progress = 100
+  } else if (job.status === 'FAILED') {
+    task.status = task.videoReady ? 'completed' : 'failed'
+    task.stageLabel = task.videoReady ? '更新失败，旧成片仍可用' : (job.message || '生成失败')
+    task.error = job.errorMessage || job.message || '生成失败'
   }
 }
 
@@ -125,17 +162,7 @@ function taskFromDetail(detail: any): GenerateTask {
   const task = taskFromProject(detail)
   task.shots = (detail.storyboards ?? []).map((remote: any) => shotFromRemote(remote, task))
   if ((detail.jobs ?? []).length) {
-    const latest = detail.jobs[0]
-    task.progress = latest.progress ?? task.progress
-    task.stageLabel = latest.message || task.stageLabel
-    if (latest.status === 'RUNNING') {
-      task.status = 'running'
-      task.stage = 'image'
-    } else if (latest.status === 'FAILED') {
-      task.status = task.videoReady ? 'completed' : 'failed'
-      task.stageLabel = task.videoReady ? '更新失败，旧成片仍可用' : '生成失败'
-      task.error = latest.errorMessage || latest.message
-    }
+    applyJobToTask(task, detail.jobs[0])
   }
   return task
 }
@@ -144,6 +171,7 @@ export const useTaskStore = defineStore('tasks', () => {
   const tasks = ref<GenerateTask[]>([])
   const backendReady = ref(true)
   const loading = ref(false)
+  const pollingJobs = new Map<number, Promise<boolean>>()
 
   function setBackendReady(value: boolean) {
     backendReady.value = value
@@ -162,7 +190,20 @@ export const useTaskStore = defineStore('tasks', () => {
     loading.value = true
     try {
       const projects = await fetchProjects()
-      tasks.value = projects.map(taskFromProject)
+      tasks.value = sortByCreationTime(projects.map((project) => {
+        const full = taskFromProject(project)
+        const existing = findTask(full.id)
+        if (!existing) return full
+        Object.assign(existing, { ...full, shots: existing.shots })
+        return existing
+      }), 'desc')
+      backendReady.value = true
+      // 刷新页面后继续跟踪后端任务；仅查询状态，不会重新提交生成请求。
+      for (const task of tasks.value) {
+        if (task.renderJobId && ['running', 'pending'].includes(task.status) && !pollingJobs.has(task.renderJobId)) {
+          void pollJobAndUpdate(task, task.renderJobId).then(() => ensureDetail(task.id))
+        }
+      }
     } catch {
       backendReady.value = false
     } finally {
@@ -178,7 +219,7 @@ export const useTaskStore = defineStore('tasks', () => {
       const full = taskFromDetail(detail)
       full.shots = full.shots.length ? full.shots : (task.shots || [])
       const index = tasks.value.findIndex((item) => item.id === id)
-      if (index >= 0) tasks.value[index] = { ...full, params: task.params }
+      if (index >= 0) Object.assign(tasks.value[index], { ...full, params: task.params })
     } catch {
       // 保留已有列表，不阻断演示
     }
@@ -194,6 +235,9 @@ export const useTaskStore = defineStore('tasks', () => {
       duration: durationLabel(params.duration),
       voiceProvider: params.voiceProvider,
       videoProvider: params.videoProvider,
+      aspectRatio: params.aspectRatio || '16:9',
+      outputResolution: params.outputResolution || '720P',
+      fitMode: params.fitMode || 'cover',
       musicProvider: params.musicProvider,
       musicPrompt: params.musicPrompt || '',
       customMaterials: params.dialogue || '',
@@ -216,24 +260,34 @@ export const useTaskStore = defineStore('tasks', () => {
   }
 
   async function pollJobAndUpdate(task: GenerateTask, jobId: number, stage: TaskStage = 'image') {
+    const existing = pollingJobs.get(jobId)
+    if (existing) return existing
     task.status = 'running'
     task.stage = stage
-    while (true) {
-      await sleep(1200)
-      const job = await fetchJob(jobId)
-      task.progress = job.progress ?? task.progress
-      task.stageLabel = job.message || task.stageLabel
-      if (job.status === 'COMPLETED') {
-        task.progress = 100
-        return true
+    task.renderJobId = jobId
+    const polling = (async () => {
+      while (true) {
+        await sleep(1200)
+        const current = findTask(task.id)
+        if (!current || current.renderJobId !== jobId) return false
+        let job: MediaJob
+        try {
+          job = await fetchJob(jobId)
+          backendReady.value = true
+        } catch {
+          // 查询断线不代表后端生成失败，恢复连接后继续读取真实进度。
+          backendReady.value = false
+          current.stageLabel = '进度连接暂时中断，正在重连'
+          await sleep(3800)
+          continue
+        }
+        applyJobToTask(current, job)
+        if (job.status === 'COMPLETED') return true
+        if (job.status === 'FAILED') return false
       }
-      if (job.status === 'FAILED') {
-        task.status = 'failed'
-        task.error = job.errorMessage || job.message
-        task.stageLabel = '生成失败'
-        return false
-      }
-    }
+    })().finally(() => pollingJobs.delete(jobId))
+    pollingJobs.set(jobId, polling)
+    return polling
   }
 
   async function renderVideoForTask(id: string) {
@@ -244,8 +298,12 @@ export const useTaskStore = defineStore('tasks', () => {
     task.stage = 'image'
     task.stageLabel = '生成分镜画面与音频'
     task.progress = 5
+    task.currentScene = null
+    task.scenePhase = 'PREPARE'
+    task.error = undefined
     try {
       const mediaJob = await generateAssets(task.projectId)
+      applyJobToTask(task, mediaJob)
       const mediaOk = await pollJobAndUpdate(task, mediaJob.id)
       if (!mediaOk) {
         if (hadVideo) {
@@ -278,8 +336,12 @@ export const useTaskStore = defineStore('tasks', () => {
     task.stage = 'compose'
     task.stageLabel = '使用现有素材重新合成'
     task.progress = 5
+    task.currentScene = null
+    task.scenePhase = 'PREPARE'
+    task.error = undefined
     try {
       const job = await composeExistingAssets(task.projectId)
+      applyJobToTask(task, job)
       const ok = await pollJobAndUpdate(task, job.id, 'compose')
       if (!ok) {
         if (hadVideo) {
@@ -334,11 +396,7 @@ export const useTaskStore = defineStore('tasks', () => {
     const task = findTask(id)
     if (!task) return
     if (task.projectId) {
-      try {
-        await deleteProject(task.projectId)
-      } catch {
-        // 本地仍删除
-      }
+      await deleteProject(task.projectId)
     }
     tasks.value = tasks.value.filter((item) => item.id !== id)
     await load()
@@ -351,6 +409,7 @@ export const useTaskStore = defineStore('tasks', () => {
       id: shot.id,
       sceneNo: index + 1,
       sceneType: shot.sceneType || '中景',
+      cameraMovement: shot.cameraMovement || '',
       transition: shot.transition || '切',
       visualPrompt: shot.visual,
       copywriting: shot.script,
@@ -395,6 +454,7 @@ export const useTaskStore = defineStore('tasks', () => {
       await updateStoryboard(id, {
         sceneNo: shot.seq,
         visualPrompt: shot.visual,
+        cameraMovement: shot.cameraMovement || '',
         copywriting: shot.script,
         narration: shot.voiceover,
         subtitle: shot.voiceover,

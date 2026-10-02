@@ -22,6 +22,9 @@ public class Storyboard {
     /** 转场方式 */
     private String transition;
 
+    @Column(columnDefinition = "TEXT")
+    private String cameraMovement;
+
     /**
      * 画面提示词
      */
@@ -65,6 +68,12 @@ public class Storyboard {
      */
     @Column(columnDefinition = "TEXT")
     private String imagePath;
+
+    /** 未裁切的图片来源，避免重试时反复裁切生成图。仅由后端素材流程设置。 */
+    @Column(columnDefinition = "TEXT")
+    private String imageSourcePath;
+
+    private String videoFingerprint;
 
     /** 用户选定的画面应在修改文案及转换为项目图片后继续保留。 */
     private Boolean imageUserSelected = false;
@@ -138,6 +147,13 @@ public class Storyboard {
     public String getVisualPrompt() {
         return visualPrompt;
     }
+
+    public String getCameraMovement() { return cameraMovement; }
+    public void setCameraMovement(String value) { cameraMovement = value; }
+    public String getImageSourcePath() { return imageSourcePath; }
+    public void setImageSourcePath(String value) { imageSourcePath = value; }
+    public String getVideoFingerprint() { return videoFingerprint; }
+    public void setVideoFingerprint(String value) { videoFingerprint = value; }
 
     public void setVisualPrompt(String visualPrompt) {
         this.visualPrompt = visualPrompt;

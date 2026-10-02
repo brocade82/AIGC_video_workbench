@@ -19,4 +19,6 @@ public interface JobRepository
     Job findFirstByProjectIdAndJobTypeAndStatusOrderByIdDesc(Long projectId, String jobType, String status);
 
     List<Job> findByProjectIdOrderByIdDesc(Long projectId);
+
+    Job findFirstByProjectIdOrderByIdDesc(Long projectId);
 }

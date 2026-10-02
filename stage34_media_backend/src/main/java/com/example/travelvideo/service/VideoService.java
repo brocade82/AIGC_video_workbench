@@ -78,10 +78,16 @@ public class VideoService {
     @Async
     public void render(Long projectId, Long jobId) {
         Job job = jobRepository.findById(jobId).orElseThrow();
+        boolean fullMediaJob = "WORKBENCH_MEDIA".equals(job.getJobType());
+        int renderStart = fullMediaJob ? 85 : 5;
+        int renderEnd = fullMediaJob ? 95 : 90;
         Path stagingOutput = null;
 
         try {
             job.setStatus("RUNNING");
+            job.setProgress(renderStart);
+            job.setCurrentScene(null);
+            job.setScenePhase("VALIDATE");
             job.setMessage("开始视频合成");
             jobRepository.save(job);
 
@@ -98,10 +104,12 @@ public class VideoService {
             if (scenes.isEmpty()) {
                 throw new RuntimeException("项目 " + projectId + " 没有分镜数据，无法合成视频");
             }
+            job.setTotalScenes(scenes.size());
 
             Project project = projectRepository.findById(projectId)
                     .orElseThrow(() -> new RuntimeException("项目不存在: " + projectId));
 
+            VideoOutputSettings output = VideoOutputSettings.from(project);
             for (int i = 1; i < scenes.size(); i++) {
                 String previous = scenes.get(i - 1).getNarration();
                 String current = scenes.get(i).getNarration();
@@ -117,7 +125,11 @@ public class VideoService {
                 validateMusicFile(project.getMusicPath(), "项目");
             }
             // 验证所有输入素材
-            for (Storyboard scene : scenes) {
+            for (int i = 0; i < scenes.size(); i++) {
+                Storyboard scene = scenes.get(i);
+                JobProgress.scene(job, i + 1, scenes.size(), "VALIDATE");
+                job.setMessage("正在检查分镜素材");
+                jobRepository.save(job);
                 validateSceneAssets(scene, legacyMusic);
             }
 
@@ -130,7 +142,11 @@ public class VideoService {
             boolean preserveSourceAudio = preserveSourceWhenNoMusic
                     && selectTimelineMusic(project, scenes) == null;
             int extendedSceneCount = 0;
-            for (Storyboard scene : scenes) {
+            for (int i = 0; i < scenes.size(); i++) {
+                Storyboard scene = scenes.get(i);
+                JobProgress.scene(job, i + 1, scenes.size(), "VALIDATE");
+                job.setMessage("正在检查视频与配音时长");
+                jobRepository.save(job);
                 String sourceVideoPath = scene.getVideoPath();
                 if (sourceVideoPath != null && !sourceVideoPath.isBlank()) {
                     FfmpegMediaProbeService.MediaInfo videoInfo = mediaProbeService.probe(
@@ -185,6 +201,11 @@ public class VideoService {
                 Storyboard scene = scenes.get(i);
                 String clip = outputDir + "/scene_" + scene.getSceneNo() + ".mp4";
 
+                JobProgress.scene(job, i + 1, scenes.size(), "RENDER");
+                job.setProgress(renderStart + (int) ((renderEnd - renderStart) * (double) i / scenes.size()));
+                job.setMessage("正在处理分镜视频、配音与字幕");
+                jobRepository.save(job);
+
                 createSceneVideo(
                         scene,
                         clip,
@@ -193,10 +214,10 @@ public class VideoService {
                         voiceDurations.get(i),
                         sourceVideoDurations.get(i),
                         preserveSourceAudio && sourceVideoHasAudio.get(i)
-                                && sourceVideoDurations.get(i) > 0.04);
+                                && sourceVideoDurations.get(i) > 0.04, output);
                 clips.add(clip);
 
-                int progress = (int) ((i + 1) * 90.0 / scenes.size());
+                int progress = renderStart + (int) ((renderEnd - renderStart) * (double) (i + 1) / scenes.size());
                 job.setProgress(progress);
                 job.setMessage("第 " + scene.getSceneNo() + " 幕视频生成完成");
                 jobRepository.save(job);
@@ -207,14 +228,19 @@ public class VideoService {
             String finalPath = outputDir + "/final.mp4";
             stagingOutput = safeMediaOutputService.stagingPath(Path.of(finalPath), jobId);
             safeMediaOutputService.discardStaging(stagingOutput);
-            job.setProgress(92);
+            JobProgress.scene(job, null, scenes.size(), "COMPOSE");
+            job.setProgress(fullMediaJob ? 96 : 92);
             job.setMessage("镜头转场与音频衔接处理中");
             jobRepository.save(job);
             double expectedFinalDuration = composeTimeline(
                     project, scenes, clips, renderDurations, stagingOutput.toString(), ffmpeg);
 
             // 临时成片全部验证通过后才替换正式文件，失败时保留上一版 final.mp4。
-            validateOutputVideo(stagingOutput.toString(), ffmpeg, expectedFinalDuration);
+            job.setScenePhase("VALIDATE");
+            job.setProgress(98);
+            job.setMessage("正在验证最终成片");
+            jobRepository.save(job);
+            validateOutputVideo(stagingOutput.toString(), ffmpeg, expectedFinalDuration, output);
             safeMediaOutputService.promote(stagingOutput, Path.of(finalPath));
             stagingOutput = null;
             if (extendedSceneCount > 0) {
@@ -239,6 +265,7 @@ public class VideoService {
             projectRepository.save(project);
 
             job.setProgress(100);
+            JobProgress.scene(job, null, scenes.size(), "COMPLETE");
             job.setStatus("COMPLETED");
             job.setMessage("一键成片完成");
             job.setResultPath(finalPath);
@@ -329,7 +356,7 @@ public class VideoService {
     /**
      * 验证最终输出的视频文件
      */
-    private void validateOutputVideo(String outputPath, String ffmpeg, double expectedDurationSeconds) throws IOException {
+    private void validateOutputVideo(String outputPath, String ffmpeg, double expectedDurationSeconds, VideoOutputSettings settings) throws IOException {
         Path output = Path.of(outputPath);
         if (!Files.exists(output)) {
             throw new IOException("视频生成失败，输出文件不存在: " + outputPath);
@@ -345,6 +372,7 @@ public class VideoService {
         if (!mediaInfo.hasVideo() || !mediaInfo.hasAudio()) {
             throw new IOException("视频生成失败，最终文件缺少视频流或音频流: " + outputPath);
         }
+        requireDimensions(mediaInfo, settings);
         double durationDelta = Math.abs(mediaInfo.durationSeconds() - expectedDurationSeconds);
         if (durationDelta > 0.5) {
             throw new IOException("视频生成失败，最终时长与时间线不一致: expected="
@@ -361,6 +389,12 @@ public class VideoService {
      * 生成单个场景视频片段。
      * 优先使用 API 图生视频结果，旧项目没有 videoPath 时使用静态图片。
      */
+    private void requireDimensions(FfmpegMediaProbeService.MediaInfo info, VideoOutputSettings output) throws IOException {
+        if (info.width() != output.width() || info.height() != output.height())
+            throw new IOException("视频尺寸不符合项目配置：expected=" + output.canvasSize()
+                    + ", actual=" + info.width() + "x" + info.height());
+    }
+
     void createSceneVideo(
             Storyboard scene,
             String outputPath,
@@ -370,6 +404,13 @@ public class VideoService {
             double sourceVideoDuration,
             boolean preserveSourceAudio
     ) throws Exception {
+        createSceneVideo(scene, outputPath, ffmpeg, renderDuration, voiceDuration, sourceVideoDuration,
+                preserveSourceAudio, VideoOutputSettings.from(scene.getProject()));
+    }
+
+    void createSceneVideo(Storyboard scene, String outputPath, String ffmpeg, int renderDuration,
+                          double voiceDuration, double sourceVideoDuration, boolean preserveSourceAudio,
+                          VideoOutputSettings output) throws Exception {
         String image = scene.getImagePath();
         String apiVideo = scene.getVideoPath();
         String voice = scene.getVoicePath();
@@ -443,7 +484,7 @@ public class VideoService {
         Path subtitlePath = subtitleTimelineService.writeAss(
                 Path.of(outputPath).resolveSibling("scene_" + scene.getSceneNo() + ".ass"),
                 subtitleText,
-                spokenDuration);
+                spokenDuration, output);
         if (Math.abs(voiceTempo - 1.0) > 0.001) {
             log.info("场景 {} 配音从 {}s 以 {} 倍语速校准为约 {}s，贴合 {}s 镜头",
                     scene.getSceneNo(), formatSeconds(voiceDuration), formatSeconds(voiceTempo),
@@ -456,8 +497,8 @@ public class VideoService {
         if (motionTail != null) {
             String sourceDuration = formatSeconds(sourceVideoDuration);
             String tailDuration = formatSeconds(motionTail.tailDuration());
-            videoFilter.append("[0:v]scale=1280:720:force_original_aspect_ratio=increase,")
-                    .append("crop=1280:720,setsar=1,fps=25,format=yuv420p,split=2[mainSrc][tailSrc];")
+            videoFilter.append("[0:v]").append(output.scaleFilter())
+                    .append(",fps=25,format=yuv420p,split=2[mainSrc][tailSrc];")
                     .append("[mainSrc]trim=duration=").append(sourceDuration)
                     .append(",settb=1/25,setpts=N,fps=25[main];")
                     .append("[tailSrc]trim=duration=").append(sourceDuration)
@@ -466,7 +507,7 @@ public class VideoService {
                     .append(",setpts=PTS-STARTPTS,")
                     .append("zoompan=z='min(zoom+").append(formatZoomStep(motionTail.zoomStep()))
                     .append(",1.06)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':")
-                    .append("d=1:s=1280x720:fps=25,settb=1/25,setpts=N,fps=25[tailMotion];")
+                    .append("d=1:s=").append(output.canvasSize()).append(":fps=25,settb=1/25,setpts=N,fps=25[tailMotion];")
                     .append("[main][tailMotion]xfade=transition=fade:duration=")
                     .append(formatSeconds(motionTail.transitionDuration()))
                     .append(":offset=").append(formatSeconds(motionTail.transitionOffset()))
@@ -475,8 +516,8 @@ public class VideoService {
             log.info("场景 {} API 视频 {}s 短于镜头 {}s，使用动态尾帧补齐画面",
                     scene.getSceneNo(), sourceDuration, renderDuration);
         } else {
-            videoFilter.append("[0:v]scale=1280:720:force_original_aspect_ratio=increase,")
-                    .append("crop=1280:720,setsar=1,fps=25,format=yuv420p,")
+            videoFilter.append("[0:v]").append(output.scaleFilter())
+                    .append(",fps=25,format=yuv420p,")
                     .append("trim=duration=").append(formatSeconds(renderDuration))
                     .append(",settb=1/25,setpts=N,fps=25[vbase]");
         }
@@ -538,6 +579,7 @@ public class VideoService {
         if (!generatedInfo.hasVideo() || !generatedInfo.hasAudio()) {
             throw new IOException("场景视频缺少视频流或音频流: " + outputPath);
         }
+        requireDimensions(generatedInfo, output);
         if (Math.abs(generatedInfo.durationSeconds() - renderDuration) > 0.5) {
             throw new IOException("场景视频时长异常: expected=" + renderDuration
                     + "s, actual=" + generatedInfo.durationSeconds() + "s");

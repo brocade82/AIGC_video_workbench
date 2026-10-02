@@ -128,12 +128,16 @@ public class FfmpegMediaProbeService {
             throw new IOException("媒体时长无效: " + mediaPath);
         }
 
+        Matcher dimensions = Pattern.compile("(?m)^\\s*Stream #.*Video:.*?\\b(\\d{2,5})x(\\d{2,5})\\b").matcher(text);
+        int width = 0, height = 0;
+        if (dimensions.find()) { width = Integer.parseInt(dimensions.group(1)); height = Integer.parseInt(dimensions.group(2)); }
         return new MediaInfo(
                 durationSeconds,
                 VIDEO_STREAM_PATTERN.matcher(text).find(),
-                AUDIO_STREAM_PATTERN.matcher(text).find());
+                AUDIO_STREAM_PATTERN.matcher(text).find(), width, height);
     }
 
-    public record MediaInfo(double durationSeconds, boolean hasVideo, boolean hasAudio) {
+    public record MediaInfo(double durationSeconds, boolean hasVideo, boolean hasAudio, int width, int height) {
+        public MediaInfo(double durationSeconds, boolean hasVideo, boolean hasAudio) { this(durationSeconds, hasVideo, hasAudio, 0, 0); }
     }
 }

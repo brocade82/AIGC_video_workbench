@@ -50,6 +50,54 @@ public class ComfyUiImageToVideoProvider {
         return generate(imagePath, prompt, requestedDuration, outputPath, newTarget());
     }
 
+    public record Dimensions(int width, int height) {
+        public Dimensions {
+            if (width < 32 || height < 32 || width > 4096 || height > 4096 || width % 32 != 0 || height % 32 != 0)
+                throw new IllegalArgumentException("ComfyUI 视频宽高必须为 32 的倍数且不超过 4096");
+        }
+    }
+
+    public Dimensions dimensionsFor(String aspectRatio, boolean newInstance) {
+        Target base = newInstance ? newTarget() : oldTarget();
+        String key = switch (aspectRatio) {
+            case "16:9" -> "landscape";
+            case "9:16" -> "portrait";
+            case "1:1" -> "square";
+            default -> throw new IllegalArgumentException("不支持的 ComfyUI 画幅：" + aspectRatio);
+        };
+        String configured = (newInstance ? config.getNewAspectSizes() : config.getAspectSizes()).get(key);
+        int w = base.width(), h = base.height();
+        if (configured != null && !configured.isBlank()) {
+            if (!configured.trim().matches("\\d+[xX]\\d+")) throw new IllegalArgumentException("ComfyUI 画幅尺寸应为 WIDTHxHEIGHT：" + key);
+            String[] parts = configured.trim().toLowerCase(java.util.Locale.ROOT).split("x");
+            w = Integer.parseInt(parts[0]); h = Integer.parseInt(parts[1]);
+        } else if ("9:16".equals(aspectRatio)) {
+            w = Math.min(base.width(), base.height()); h = Math.max(base.width(), base.height());
+        } else if ("1:1".equals(aspectRatio)) { w = h = Math.min(base.width(), base.height()); }
+        if (("16:9".equals(aspectRatio) && w <= h) || ("9:16".equals(aspectRatio) && w >= h)
+                || ("1:1".equals(aspectRatio) && w != h))
+            throw new IllegalArgumentException("ComfyUI 配置尺寸与画幅方向不一致：" + key);
+        return new Dimensions(w, h);
+    }
+
+    private Target targetFor(String aspectRatio, boolean newInstance) {
+        Target base = newInstance ? newTarget() : oldTarget();
+        Dimensions size = dimensionsFor(aspectRatio, newInstance);
+        return new Target(base.baseUrl(), base.apiKey(), base.workflow(), size.width(), size.height(), base.configName(), newInstance);
+    }
+
+    public String generate(Path imagePath, String prompt, Integer duration, Path output, String aspectRatio) throws Exception {
+        return generate(imagePath, prompt, duration, output, targetFor(aspectRatio, false));
+    }
+
+    public String generateNew(Path imagePath, String prompt, Integer duration, Path output, String aspectRatio) throws Exception {
+        return generate(imagePath, prompt, duration, output, targetFor(aspectRatio, true));
+    }
+
+    ObjectNode buildWorkflowForAspect(String image, String prompt, Integer duration, String aspectRatio, boolean newInstance) throws IOException {
+        return buildWorkflow(image, prompt, duration, targetFor(aspectRatio, newInstance));
+    }
+
     private String generate(Path imagePath, String prompt, Integer requestedDuration,
                             Path outputPath, Target target) throws Exception {
         String baseUrl = endpoint(target);

@@ -10,4 +10,5 @@ import java.util.List;
 public interface StoryboardRepository extends JpaRepository<Storyboard, Long> {
 
     List<Storyboard> findByProjectIdOrderBySceneNo(Long projectId);
+    long countByProjectId(Long projectId);
 }

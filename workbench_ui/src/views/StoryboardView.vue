@@ -12,6 +12,7 @@ import { checkShot, highestSeverity } from '@/utils/safety'
 import { fetchAssetCatalog, useAuthorizedAsset } from '@/api/modules'
 import { mapAsset } from '@/stores/assets'
 import type { AssetItem, StoryboardShot } from '@/types'
+import { outputLabel, outputStyle } from '@/utils/videoOutput'
 
 const route = useRoute()
 const router = useRouter()
@@ -53,6 +54,7 @@ const selectedShotHasChanges = computed(() => {
   return !original || shot.visual !== original.visual || shot.script !== original.script
     || shot.voiceover !== original.voiceover || shot.emotion !== original.emotion
     || shot.duration !== original.duration || shot.music !== original.music
+    || shot.cameraMovement !== original.cameraMovement
 })
 const videoMissingMessage = computed(() => task.value?.params.videoProvider === 'local'
   ? '当前项目使用图片合成，暂无单镜头视频，可查看图片预览和最终成片。'
@@ -91,9 +93,9 @@ function selectTask(id: string) {
   router.replace({ name: 'storyboard', params: { id } })
 }
 
-function serialLabel(item: { serialNo?: number | null; id: string }) {
-  if (item.serialNo) return `第 ${item.serialNo} 个项目`
-  return `第 ${editableTasks.value.findIndex((entry) => entry.id === item.id) + 1} 个项目`
+function serialLabel(item: { id: string }) {
+  const index = editableTasks.value.findIndex((entry) => entry.id === item.id)
+  return index >= 0 ? `第 ${index + 1} 个项目` : '当前项目'
 }
 
 async function save(): Promise<boolean> {
@@ -235,8 +237,11 @@ onBeforeUnmount(pausePreviewMedia)
             <p class="sub">{{ serialLabel(task) }} · {{ task.params.city }} {{ task.params.scenic }} · {{ task.params.style }}</p>
           </div>
           <div class="toolbar">
-            <el-select :model-value="task.id" class="task-select" @change="selectTask">
-              <el-option v-for="item in editableTasks" :key="item.id" :label="`${item.title}（${serialLabel(item)}）`" :value="item.id" />
+            <el-select :model-value="task.id" class="task-select" filterable placeholder="搜索并选择项目" popper-class="project-picker-popup" @change="selectTask">
+              <el-option v-for="(item, index) in editableTasks" :key="item.id" :label="`${index + 1}. ${item.title}`" :value="item.id">
+                <span class="project-option-number">{{ index + 1 }}</span>
+                <span class="project-option-title">{{ item.title }}</span>
+              </el-option>
             </el-select>
             <StatusTag :status="task.status" />
             <el-tag v-if="task.renderOutdated" type="warning" effect="light">旧成片待更新</el-tag>
@@ -281,6 +286,7 @@ onBeforeUnmount(pausePreviewMedia)
         <div class="band-title">
           <div>
             <h2>镜头编辑</h2>
+            <p class="sub">{{ outputLabel(task?.params) }}</p>
             <p class="sub">文案影响画面选材，配音台词决定声音和字幕；按修改重新生成会先保存编辑。</p>
           </div>
           <el-button type="primary" :icon="Check" :disabled="!canEdit || saving" :loading="saving" @click="save">保存分镜</el-button>
@@ -319,13 +325,17 @@ onBeforeUnmount(pausePreviewMedia)
               <label>镜头时长（秒）</label>
               <el-input-number v-model="selectedShot.duration" :min="3" :max="20" class="full-select" />
             </div>
+            <div class="field-row">
+              <label>镜头运动</label>
+              <el-input v-model="selectedShot.cameraMovement" maxlength="300" placeholder="例如：缓慢推进、跟随主体；留空采用自然运镜" />
+            </div>
             <div v-if="selectedFindings.length" class="safety-box" :class="`severity-${selectedSeverity}`">
               <strong>内容安全提示</strong>
               <p v-for="finding in selectedFindings" :key="finding.rule">{{ finding.rule }}：命中“{{ finding.matched }}”，{{ finding.suggestion }}</p>
             </div>
           </div>
 
-          <div ref="previewPanel" class="preview-panel">
+          <div ref="previewPanel" class="preview-panel" :style="outputStyle(task?.params)">
             <div class="preview-heading">
               <strong>镜头 {{ selectedShot.seq }} 预览</strong>
               <el-radio-group v-model="previewMode" size="small" aria-label="预览类型">
@@ -405,8 +415,12 @@ onBeforeUnmount(pausePreviewMedia)
 .reviewed-image-card img { width: 100%; height: 100px; object-fit: cover; }
 .reviewed-image-card strong, .reviewed-image-card span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-select {
-  width: 240px;
+  width: 340px;
+  max-width: 100%;
 }
+
+.band-title { flex-wrap: wrap; gap: 14px; }
+.toolbar { min-width: 0; }
 
 .timeline {
   display: flex;
@@ -553,7 +567,9 @@ onBeforeUnmount(pausePreviewMedia)
 
 .preview-screen {
   position: relative;
-  aspect-ratio: 16 / 9;
+  width: min(100%, var(--project-preview-width, 100%));
+  margin: 0 auto;
+  aspect-ratio: var(--project-aspect-ratio, 16 / 9);
   border-radius: 8px;
   overflow: hidden;
   background: #101516;
@@ -669,4 +685,20 @@ onBeforeUnmount(pausePreviewMedia)
     grid-column: auto;
   }
 }
+</style>
+
+<style>
+.project-picker-popup .el-select-dropdown__item {
+  height: auto;
+  min-height: 36px;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 9px 14px;
+  line-height: 1.5;
+  white-space: normal;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.project-picker-popup .project-option-number { min-width: 24px; color: #6b7a80; font-variant-numeric: tabular-nums; }
+.project-picker-popup .project-option-title { min-width: 0; overflow-wrap: anywhere; }
 </style>

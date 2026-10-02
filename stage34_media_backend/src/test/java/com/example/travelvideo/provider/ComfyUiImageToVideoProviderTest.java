@@ -16,6 +16,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ComfyUiImageToVideoProviderTest {
     @Test
+    void perTaskAspectRatioDoesNotMutateSharedProviderConfiguration() throws Exception {
+        ComfyUiConfigProperties config = new ComfyUiConfigProperties();
+        config.getNewAspectSizes().put("portrait", "576x1024");
+        ComfyUiImageToVideoProvider provider = new ComfyUiImageToVideoProvider(config, new DefaultResourceLoader());
+        ObjectNode portrait = provider.buildWorkflowForAspect("frame.png", "vertical", 5, "9:16", true);
+        ObjectNode square = provider.buildWorkflowForAspect("frame.png", "square", 5, "1:1", true);
+        assertEquals(576, portrait.path("104").path("inputs").path("width").asInt());
+        assertEquals(1024, portrait.path("104").path("inputs").path("height").asInt());
+        assertEquals(480, square.path("104").path("inputs").path("width").asInt());
+        assertEquals(480, square.path("104").path("inputs").path("height").asInt());
+        assertEquals(864, config.getNewWidth()); assertEquals(480, config.getNewHeight());
+        config.getNewAspectSizes().put("portrait", "720x1280");
+        assertThrows(IllegalArgumentException.class, () -> provider.dimensionsFor("9:16", true));
+    }
+
+    @Test
     void cloudEndpointMustBeConfiguredBeforeSendingARequest() {
         ComfyUiImageToVideoProvider provider = new ComfyUiImageToVideoProvider(
                 new ComfyUiConfigProperties(), new DefaultResourceLoader());
