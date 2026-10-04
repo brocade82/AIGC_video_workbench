@@ -233,7 +233,10 @@ public class VideoService {
             job.setMessage("镜头转场与音频衔接处理中");
             jobRepository.save(job);
             double expectedFinalDuration = composeTimeline(
-                    project, scenes, clips, renderDurations, stagingOutput.toString(), ffmpeg);
+                    project, scenes, clips, renderDurations, stagingOutput.toString(), ffmpeg, message -> {
+                        job.setMessage(message);
+                        jobRepository.save(job);
+                    });
 
             // 临时成片全部验证通过后才替换正式文件，失败时保留上一版 final.mp4。
             job.setScenePhase("VALIDATE");
@@ -356,7 +359,7 @@ public class VideoService {
     /**
      * 验证最终输出的视频文件
      */
-    private void validateOutputVideo(String outputPath, String ffmpeg, double expectedDurationSeconds, VideoOutputSettings settings) throws IOException {
+    void validateOutputVideo(String outputPath, String ffmpeg, double expectedDurationSeconds, VideoOutputSettings settings) throws IOException {
         Path output = Path.of(outputPath);
         if (!Files.exists(output)) {
             throw new IOException("视频生成失败，输出文件不存在: " + outputPath);
@@ -481,10 +484,13 @@ public class VideoService {
         if (subtitleText == null || subtitleText.isBlank()) {
             subtitleText = scene.getNarration();
         }
-        Path subtitlePath = subtitleTimelineService.writeAss(
+        boolean titleCard = "片头".equals(scene.getShotType()) || "片尾".equals(scene.getShotType());
+        String cardTitle = titleCard ? scene.getCopywriting() : "";
+        if (titleCard && (cardTitle == null || cardTitle.isBlank())) cardTitle = scene.getNarration();
+        Path subtitlePath = subtitleTimelineService.writeSceneAss(
                 Path.of(outputPath).resolveSibling("scene_" + scene.getSceneNo() + ".ass"),
                 subtitleText,
-                spokenDuration, output);
+                spokenDuration, output, cardTitle, renderDuration);
         if (Math.abs(voiceTempo - 1.0) > 0.001) {
             log.info("场景 {} 配音从 {}s 以 {} 倍语速校准为约 {}s，贴合 {}s 镜头",
                     scene.getSceneNo(), formatSeconds(voiceDuration), formatSeconds(voiceTempo),
@@ -595,131 +601,18 @@ public class VideoService {
      * 每次转场都会形成时间重叠，因此最终时长为分镜总时长减去转场总时长。
      */
     double composeTimeline(
-            Project project,
-            List<Storyboard> scenes,
-            List<String> clips,
-            List<Integer> sceneDurations,
-            String outputPath,
-            String ffmpeg
+            Project project, List<Storyboard> scenes, List<String> clips, List<Integer> sceneDurations,
+            String outputPath, String ffmpeg
     ) throws Exception {
-        if (clips.isEmpty() || scenes.size() != clips.size() || clips.size() != sceneDurations.size()) {
-            throw new IllegalArgumentException("分镜、片段和时长数量不一致");
-        }
+        return composeTimeline(project, scenes, clips, sceneDurations, outputPath, ffmpeg, message -> {});
+    }
 
-        for (String clip : clips) {
-            Path clipPath = Path.of(clip);
-            if (!Files.isRegularFile(clipPath) || Files.size(clipPath) == 0) {
-                throw new IOException("待合成的视频片段不存在或为空: " + clip);
-            }
-        }
-
-        List<VideoTransitionPlanner.TransitionSpec> transitions = new ArrayList<>();
-        for (int i = 1; i < clips.size(); i++) {
-            transitions.add(transitionPlanner.plan(
-                    scenes.get(i - 1).getTransition(),
-                    sceneDurations.get(i - 1),
-                    sceneDurations.get(i)));
-        }
-        double expectedDuration = transitionPlanner.timelineDuration(sceneDurations, transitions);
-        String timelineMusic = selectTimelineMusic(project, scenes);
-
-        List<String> command = new ArrayList<>();
-        command.add(ffmpeg);
-        command.addAll(List.of("-loglevel", "error", "-y"));
-        for (String clip : clips) {
-            command.add("-i");
-            command.add(clip);
-        }
-        int musicInputIndex = clips.size();
-        if (timelineMusic != null) {
-            command.add("-stream_loop");
-            command.add("-1");
-            command.add("-i");
-            command.add(timelineMusic);
-        }
-
-        List<String> filters = new ArrayList<>();
-        for (int i = 0; i < clips.size(); i++) {
-            String duration = formatSeconds(sceneDurations.get(i));
-            // FFmpeg 7.1 的 xfade 要求输入链末端带有明确恒定帧率；fps 必须放在
-            // trim/settb/setpts 之后，否则可能被识别为 1/0 的未知帧率。
-            filters.add("[" + i + ":v]trim=duration=" + duration
-                    + ",settb=1/25,setpts=N,fps=25,format=yuv420p[v" + i + "]");
-            filters.add("[" + i + ":a]aresample=48000:async=1:first_pts=0,"
-                    + "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                    + "apad,atrim=0:" + duration + ",asetpts=PTS-STARTPTS[a" + i + "]");
-        }
-
-        String currentVideo = "v0";
-        String currentAudio = "a0";
-        double currentDuration = sceneDurations.get(0);
-        for (int i = 1; i < clips.size(); i++) {
-            VideoTransitionPlanner.TransitionSpec transition = transitions.get(i - 1);
-            double offset = currentDuration - transition.durationSeconds();
-            String nextVideo = "vx" + i;
-            String nextAudio = "ax" + i;
-            filters.add("[" + currentVideo + "][v" + i + "]xfade=transition="
-                    + transition.ffmpegType() + ":duration=" + formatSeconds(transition.durationSeconds())
-                    + ":offset=" + formatSeconds(offset) + "[" + nextVideo + "]");
-            filters.add("[" + currentAudio + "][a" + i + "]acrossfade=d="
-                    + formatSeconds(transition.durationSeconds()) + ":c1=tri:c2=tri[" + nextAudio + "]");
-            currentDuration += sceneDurations.get(i) - transition.durationSeconds();
-            currentVideo = nextVideo;
-            currentAudio = nextAudio;
-        }
-
-        String finalAudio = currentAudio;
-        if (timelineMusic != null) {
-            double fadeInDuration = Math.min(1.20, expectedDuration / 4.0);
-            double fadeOutDuration = Math.min(1.50, expectedDuration / 4.0);
-            double fadeOutStart = Math.max(0, expectedDuration - fadeOutDuration);
-            filters.add("[" + musicInputIndex + ":a]aresample=48000:async=1:first_pts=0,"
-                    + "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                    + "volume=0.18,atrim=0:" + formatSeconds(expectedDuration)
-                    + ",asetpts=PTS-STARTPTS,afade=t=in:st=0:d=" + formatSeconds(fadeInDuration)
-                    + ",afade=t=out:st=" + formatSeconds(fadeOutStart)
-                    + ":d=" + formatSeconds(fadeOutDuration) + "[bgm]");
-            filters.add("[" + currentAudio + "]asplit=2[voiceMix][voiceKey]");
-            filters.add("[bgm][voiceKey]sidechaincompress=threshold=0.020:ratio=8:attack=20:release=350"
-                    + "[duckedBgm]");
-            filters.add("[voiceMix][duckedBgm]amix=inputs=2:duration=first:normalize=0,"
-                    + "aresample=48000[mixedAudio]");
-            finalAudio = "mixedAudio";
-        }
-
-        // 统一整片交付响度；loudnorm 内部可能提升采样率，因此显式重采样回 48kHz。
-        // 为 AAC 编码的真峰值回弹预留约 0.5 dB 余量。
-        filters.add("[" + finalAudio + "]loudnorm=I=-16.0:TP=-2.0:LRA=11,"
-                + "aresample=48000,alimiter=limit=0.80:level=false[masterAudio]");
-        finalAudio = "masterAudio";
-
-        command.add("-filter_complex");
-        command.add(String.join(";", filters));
-        command.addAll(List.of(
-                "-map", "[" + currentVideo + "]",
-                "-map", "[" + finalAudio + "]",
-                "-t", formatSeconds(expectedDuration),
-                "-c:v", "libx264",
-                "-preset", "medium",
-                "-crf", "18",
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac",
-                "-ar", "48000",
-                "-ac", "2",
-                "-b:a", "192k",
-                "-movflags", "+faststart",
-                outputPath
-        ));
-
-        log.debug("FFmpeg 时间线合成命令: {}", String.join(" ", command));
-        ffmpegProcessRunner.run(
-                command,
-                timelineRenderTimeout(expectedDuration),
-                "最终时间线合成");
-        if (!Files.isRegularFile(Path.of(outputPath)) || Files.size(Path.of(outputPath)) == 0) {
-            throw new IOException("FFmpeg 时间线输出不存在或为空: " + outputPath);
-        }
-        return expectedDuration;
+    private double composeTimeline(
+            Project project, List<Storyboard> scenes, List<String> clips, List<Integer> sceneDurations,
+            String outputPath, String ffmpeg, java.util.function.Consumer<String> progress
+    ) throws Exception {
+        return new BoundedVideoTimelineComposer(ffmpegProcessRunner, transitionPlanner).compose(
+                scenes, clips, sceneDurations, outputPath, ffmpeg, selectTimelineMusic(project, scenes), progress);
     }
 
     /**
@@ -770,11 +663,6 @@ public class VideoService {
     private Duration sceneRenderTimeout(int renderDurationSeconds) {
         long timeoutSeconds = Math.max(120L, renderDurationSeconds * 20L);
         return Duration.ofSeconds(Math.min(timeoutSeconds, 1_800L));
-    }
-
-    private Duration timelineRenderTimeout(double expectedDurationSeconds) {
-        long estimatedSeconds = (long) Math.ceil(expectedDurationSeconds) * 20L;
-        return Duration.ofSeconds(Math.min(Math.max(300L, estimatedSeconds), 3_600L));
     }
 
     /**

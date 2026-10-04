@@ -3,28 +3,34 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { MagicStick, UploadFilled } from '@element-plus/icons-vue'
-import type { AssetItem, GenerateParams, MediaOptions } from '@/types'
+import type { AssetItem, GenerateParams, ImageOrigin, MediaOptions } from '@/types'
 import { fetchAssetCatalog, fetchMediaOptions } from '@/api/modules'
 import { audiences, cities, scenicSites, styles, themes } from '@/utils/mock'
 import { useTaskStore } from '@/stores/tasks'
 import { mapAsset, useAssetStore } from '@/stores/assets'
 import SceneThumb from '@/components/SceneThumb.vue'
+import ImageOriginTag from '@/components/ImageOriginTag.vue'
+import Stage2Materials from '@/components/Stage2Materials.vue'
 import { checkText } from '@/utils/safety'
 import { outputLabel, outputStyle } from '@/utils/videoOutput'
+import { durationChoices } from '@/utils/videoDuration'
 
 const router = useRouter()
 const taskStore = useTaskStore()
 const assetStore = useAssetStore()
 const sourceInput = ref('')
+const uploadOrigin = ref<ImageOrigin>('UNKNOWN')
 const uploadedAssets = ref<AssetItem[]>([])
 const uploadingCount = ref(0)
 const imagePickerOpen = ref(false)
 const libraryImages = ref<AssetItem[]>([])
 const libraryPage = ref(1)
+const libraryOrigin = ref<'' | 'REAL' | 'AI'>('')
 const libraryTotal = ref(0)
 const libraryLoading = ref(false)
 const submitting = ref(false)
-const durationChoices = [15, 30, 60, 90, 180]
+const referenceBusy = ref(false)
+const scriptOnly = ref(false)
 type AssetCategoryKey = 'city' | 'scenic'
 
 const assetCategories: Array<{ key: AssetCategoryKey; label: string; description: string; options: string[] }> = [
@@ -43,6 +49,7 @@ const form = reactive<GenerateParams>({
   outputResolution: '720P',
   fitMode: 'cover',
   voiceProvider: 'edge',
+  voiceLanguage: 'zh',
   videoProvider: 'comfyui-cloud-new',
   musicProvider: 'none',
   musicPrompt: '',
@@ -58,14 +65,15 @@ async function loadMediaOptions() {
   try {
     const options = await fetchMediaOptions()
     mediaOptions.value = options
-    if (!options.outputFormats) {
+    if (!options.outputFormats || !options.voiceLanguages) {
       mediaOptions.value = null
-      throw new Error('请更新并重启后端以加载画幅配置')
+      throw new Error('请更新并重启后端以加载时长和配音语言配置')
     }
     form.aspectRatio = options.outputFormats.defaultAspectRatio
     form.outputResolution = options.outputFormats.defaultResolution
     form.fitMode = options.outputFormats.defaultFitMode
     form.voiceProvider = options.defaultVoiceProvider
+    form.voiceLanguage = options.defaultVoiceLanguage || 'zh'
     form.videoProvider = options.defaultVideoProvider
     form.musicProvider = options.defaultMusicProvider
   } catch (error) {
@@ -99,6 +107,15 @@ const selectedSite = computed(() => scenicSites.find((s) => s.name === form.scen
 const previewShotCount = computed(() => Math.max(4, Math.round(form.duration / 7)))
 const selectedVoiceLabel = computed(() => mediaOptions.value?.voiceProviders
   .find((option) => option.id === form.voiceProvider)?.label ?? '加载中')
+const selectedVoiceLanguages = computed(() => mediaOptions.value?.voiceProviders
+  .find((option) => option.id === form.voiceProvider)?.languages ?? ['zh'])
+const selectedVoiceLanguageLabel = computed(() => form.voiceLanguage === 'en' ? '英文' : '中文')
+watch(() => form.voiceProvider, () => {
+  if (!selectedVoiceLanguages.value.includes(form.voiceLanguage || 'zh')) {
+    form.voiceLanguage = 'zh'
+    ElMessage.info('当前配音服务未配置英文音色，已切换为中文配音')
+  }
+})
 const selectedVideoLabel = computed(() => mediaOptions.value?.videoProviders
   .find((option) => option.id === form.videoProvider)?.label ?? '加载中')
 const selectedMusicLabel = computed(() => mediaOptions.value?.musicProviders
@@ -128,7 +145,7 @@ async function handleFileChange(file: { name: string; raw?: File }) {
   if (!file.raw) return
   uploadingCount.value++
   try {
-    const asset = await assetStore.uploadAsset(file.raw, sourceInput.value)
+    const asset = await assetStore.uploadAsset(file.raw, sourceInput.value, uploadOrigin.value)
     uploadedAssets.value.push(asset)
     if (asset.type === 'image' && asset.license === 'authorized') {
       form.customAssets = [...form.customAssets, asset.id]
@@ -160,7 +177,7 @@ function toggleImageSelection(asset: AssetItem) {
 async function loadLibraryImages() {
   libraryLoading.value = true
   try {
-    const catalog = await fetchAssetCatalog({ page: libraryPage.value - 1, size: 24, type: 'image', license: 'REVIEWED' })
+    const catalog = await fetchAssetCatalog({ page: libraryPage.value - 1, size: 24, type: 'image', license: 'REVIEWED', origin: libraryOrigin.value })
     libraryImages.value = catalog.items.map(mapAsset)
     libraryTotal.value = catalog.total
   } catch {
@@ -187,10 +204,14 @@ function chooseExistingImage(asset: AssetItem) {
 watch(libraryPage, () => {
   if (imagePickerOpen.value) void loadLibraryImages()
 })
+watch(libraryOrigin, () => {
+  if (libraryPage.value !== 1) libraryPage.value = 1
+  else if (imagePickerOpen.value) void loadLibraryImages()
+})
 
 async function submit() {
   if (submitting.value) return
-  if (uploadingCount.value > 0) {
+  if (uploadingCount.value > 0 || referenceBusy.value) {
     ElMessage.warning('请等待素材上传完成')
     return
   }
@@ -198,14 +219,18 @@ async function submit() {
     ElMessage.error(mediaOptionsError.value || '正在加载服务选项')
     return
   }
-  if (!mediaOptions.value.voiceProviders.some((option) => option.id === form.voiceProvider && option.available)
+  if (!scriptOnly.value && (!mediaOptions.value.voiceProviders.some((option) => option.id === form.voiceProvider && option.available)
       || !mediaOptions.value.videoProviders.some((option) => option.id === form.videoProvider && option.available)
-      || !mediaOptions.value.musicProviders.some((option) => option.id === form.musicProvider && option.available)) {
+      || !mediaOptions.value.musicProviders.some((option) => option.id === form.musicProvider && option.available))) {
     ElMessage.warning('请选择已接入的配音、视频和背景音乐服务')
     return
   }
   if (!activeAssetValue.value) {
     ElMessage.warning(activeAssetCategory.value === 'city' ? '请选择城市' : '请选择景区')
+    return
+  }
+  if (!scriptOnly.value && !selectedVoiceLanguages.value.includes(form.voiceLanguage || 'zh')) {
+    ElMessage.warning('当前配音服务不支持所选语言，请调整服务或语言')
     return
   }
   const findings = checkText(`${form.city}${form.scenic}${form.theme}${form.audience}${form.style}${form.dialogue}${form.musicPrompt || ''}`)
@@ -215,10 +240,15 @@ async function submit() {
   }
   submitting.value = true
   try {
-    const id = await taskStore.createTask({ ...form })
-    void taskStore.renderVideoForTask(id)
-    ElMessage.success('任务已提交，可在任务中心查看生成进度')
-    router.push('/tasks')
+    const id = await taskStore.createTask({ ...form }, scriptOnly.value)
+    if (scriptOnly.value) {
+      ElMessage.success('文案与分镜已生成，可编辑后再生成视频')
+      router.push(`/storyboard/${id}`)
+    } else {
+      void taskStore.renderVideoForTask(id)
+      ElMessage.success('任务已提交，可在任务中心查看生成进度')
+      router.push('/tasks')
+    }
   } catch (error: any) {
     ElMessage.error(error?.message || '文案与分镜生成失败，请重试')
   } finally {
@@ -269,6 +299,7 @@ async function submit() {
           <el-form-item label="上传素材">
             <div class="custom-assets-field">
               <el-input v-model="sourceInput" placeholder="上传前填写素材来源，供授权校验" clearable class="asset-source-input" />
+              <el-radio-group v-model="uploadOrigin" size="small" aria-label="上传图片性质"><el-radio-button value="UNKNOWN">来源待确认</el-radio-button><el-radio-button value="REAL">实拍图片</el-radio-button><el-radio-button value="AI">AI 图片</el-radio-button></el-radio-group>
               <el-upload
                 drag
                 multiple
@@ -293,6 +324,7 @@ async function submit() {
                   <video v-else-if="asset.type === 'video' && asset.url" :src="asset.url" controls preload="metadata" />
                   <div class="uploaded-asset-info">
                     <strong :title="asset.name">{{ asset.name }}</strong>
+                    <ImageOriginTag v-if="asset.type === 'image'" :origin="asset.imageOrigin" />
                     <span class="muted">{{ asset.type === 'image' ? '图片' : asset.type === 'audio' ? '音频' : '视频' }} · 已保存到素材库</span>
                     <span v-if="asset.type === 'image' && asset.license !== 'authorized'" class="muted">待授权，本次不参与生成</span>
                     <span v-else-if="asset.type !== 'image'" class="muted">本次不自动用于配音或视频片段</span>
@@ -330,8 +362,16 @@ async function submit() {
           </el-form-item>
           <div class="form-grid">
             <el-form-item label="配音服务"><el-select v-model="form.voiceProvider" :disabled="!mediaOptions" placeholder="选择配音服务"><el-option v-for="option in mediaOptions?.voiceProviders ?? []" :key="option.id" :label="option.available ? option.label : `${option.label}（未配置）`" :value="option.id" :disabled="!option.available" /></el-select></el-form-item>
-            <el-form-item label="背景音乐服务"><el-select v-model="form.musicProvider" :disabled="!mediaOptions" placeholder="选择背景音乐服务"><el-option v-for="option in mediaOptions?.musicProviders ?? []" :key="option.id" :label="option.available ? option.label : `${option.label}（未配置）`" :value="option.id" :disabled="!option.available" /></el-select></el-form-item>
+            <el-form-item label="配音语言">
+              <el-select v-model="form.voiceLanguage" :disabled="!mediaOptions" placeholder="选择配音语言">
+                <el-option v-for="option in mediaOptions?.voiceLanguages ?? []" :key="option.id" :value="option.id"
+                  :label="selectedVoiceLanguages.includes(option.id) ? option.label : `${option.label}（当前服务未配置）`"
+                  :disabled="!selectedVoiceLanguages.includes(option.id)" />
+              </el-select>
+              <span class="field-help">{{ form.voiceLanguage === 'en' ? '朗读英文旁白，保留中英双语字幕。' : '朗读中文旁白，保留中英双语字幕。' }}</span>
+            </el-form-item>
           </div>
+          <el-form-item label="背景音乐服务"><el-select v-model="form.musicProvider" :disabled="!mediaOptions" placeholder="选择背景音乐服务"><el-option v-for="option in mediaOptions?.musicProviders ?? []" :key="option.id" :label="option.available ? option.label : `${option.label}（未配置）`" :value="option.id" :disabled="!option.available" /></el-select></el-form-item>
           <el-form-item v-if="form.musicProvider !== 'none'" label="背景音乐描述（可选）" class="last-field"><el-input v-model="form.musicPrompt" type="textarea" :rows="2" maxlength="300" placeholder="例如：轻柔的国风音乐，以古筝为主；留空则自动推荐" /></el-form-item>
           <p v-else class="field-help music-note">不额外生成背景音乐时，有原生音轨的视频片段仍会保留原声。</p>
         </fieldset>
@@ -348,18 +388,23 @@ async function submit() {
           <div><dt>预计镜头</dt><dd>约 {{ previewShotCount }} 个，以实际生成为准</dd></div>
           <div><dt>选用素材</dt><dd>{{ form.customAssets.length ? `${form.customAssets.length} 张已授权图片` : '自动匹配图片素材' }}</dd></div>
           <div><dt>视频服务</dt><dd>{{ selectedVideoLabel }}</dd></div>
-          <div><dt>配音服务</dt><dd>{{ selectedVoiceLabel }}</dd></div>
+          <div><dt>配音服务</dt><dd>{{ selectedVoiceLabel }} · {{ selectedVoiceLanguageLabel }}</dd></div>
           <div><dt>背景音乐</dt><dd>{{ selectedMusicLabel }}</dd></div>
         </dl>
         <div v-if="form.dialogue.trim()" class="dialogue-preview"><span>补充要求</span><p>{{ form.dialogue.trim() }}</p></div>
         <p class="scheme-tip">上传素材需完成授权审核后才能参与生成。可在合规中心查看审核状态。</p>
       </aside>
     </div>
+    <section class="band"><Stage2Materials @busy="referenceBusy = $event" /></section>
     <footer class="submit-bar">
       <div class="submit-summary"><strong>{{ submitting ? '正在创建任务与生成分镜…' : generationSubject }}</strong><span>{{ submitting ? '请稍候，创建完成后会进入任务中心。' : `${form.duration === 180 ? '3 分钟' : `${form.duration} 秒`} · ${form.aspectRatio} · ${form.outputResolution}` }}</span></div>
-      <el-button type="primary" size="large" native-type="submit" form="video-generation-form" class="submit-btn" :icon="MagicStick" :loading="submitting" :disabled="!mediaOptions || uploadingCount > 0 || submitting">{{ submitting ? '正在创建任务' : '生成短视频' }}</el-button>
+      <el-checkbox v-model="scriptOnly" :disabled="submitting">仅生成文案与分镜</el-checkbox>
+      <el-button type="primary" size="large" native-type="submit" form="video-generation-form" class="submit-btn" :icon="MagicStick" :loading="submitting" :disabled="!mediaOptions || uploadingCount > 0 || referenceBusy || submitting">{{ submitting ? '正在创建任务' : scriptOnly ? '生成文案与分镜' : '生成短视频' }}</el-button>
     </footer>
     <el-dialog v-model="imagePickerOpen" title="选择素材库图片" width="min(760px, calc(100vw - 24px))">
+      <el-radio-group v-model="libraryOrigin" aria-label="图片分区">
+        <el-radio-button value="">全部图片</el-radio-button><el-radio-button value="REAL">实拍图片</el-radio-button><el-radio-button value="AI">AI 图片</el-radio-button>
+      </el-radio-group>
       <div v-if="libraryLoading" class="empty-tip">正在加载凭证已审核图片…</div>
       <div v-else-if="!libraryImages.length" class="empty-tip">暂无凭证已审核图片，可先上传并完成审核</div>
       <div v-else class="saved-image-grid">
@@ -367,6 +412,7 @@ async function submit() {
           :disabled="!asset.available" @click="chooseExistingImage(asset)">
           <img v-if="asset.url && asset.available" :src="asset.url" :alt="asset.name" loading="lazy" />
           <span class="saved-image-name" :title="asset.name">{{ asset.name }}</span>
+          <ImageOriginTag :origin="asset.imageOrigin" />
           <span class="muted">{{ !asset.available ? '文件不存在' : form.customAssets.includes(asset.id) ? '已选用' : '点击选用' }}</span>
         </button>
       </div>

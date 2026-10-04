@@ -33,63 +33,18 @@ public class AssetCatalogService {
     }
 
     public Map<String, Object> catalog(int page, int size, String type, String license, boolean recent) {
-        Map<String, AssetUsage> usage = new HashMap<>();
-        usageRepository.findAll().forEach(item -> usage.put(item.getAssetKey(), item));
-        List<Map<String, Object>> all = new ArrayList<>();
+        return catalog(page, size, type, license, recent, null);
+    }
 
-        for (Asset asset : assetRepository.findAll()) {
-            String key = "upload:" + asset.getId();
-            AssetUsage used = usage.get(key);
-            LocalDateTime lastUsedAt = used == null ? null : used.getLastUsedAt();
-            LocalDateTime recentAt = latest(asset.getUploadedAt(), lastUsedAt);
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("id", String.valueOf(asset.getId()));
-            item.put("sourceType", "upload");
-            item.put("name", asset.getName());
-            item.put("type", asset.getType());
-            item.put("sizeBytes", asset.getSizeBytes());
-            item.put("licenseStatus", asset.getLicenseStatus());
-            item.put("source", asset.getSource());
-            item.put("owner", asset.getOwner());
-            item.put("scope", asset.getScope());
-            item.put("proof", asset.getProof());
-            item.put("reviewed", hasReviewedProof(asset));
-            item.put("uploadedAt", asset.getUploadedAt());
-            item.put("lastUsedAt", lastUsedAt);
-            item.put("recentAt", recentAt);
-            item.put("recentReason", lastUsedAt != null && Objects.equals(recentAt, lastUsedAt) ? "used" : "uploaded");
-            item.put("url", asset.getFilePath() == null ? "" : "/data/assets/uploads/" + Path.of(asset.getFilePath()).getFileName());
-            item.put("available", asset.getFilePath() != null && Files.isRegularFile(Path.of(asset.getFilePath())));
-            all.add(item);
-        }
-
-        for (Map<String, Object> image : ragAssets.listAll()) {
-            String relative = String.valueOf(image.get("relativePath"));
-            AssetUsage used = usage.get("rag:" + relative);
-            LocalDateTime lastUsedAt = used == null ? null : used.getLastUsedAt();
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("id", "rag:" + relative);
-            item.put("sourceType", "rag");
-            item.put("name", image.get("fileName"));
-            item.put("type", "image");
-            item.put("sizeBytes", null);
-            item.put("licenseStatus", "PENDING");
-            item.put("source", "本地 RAG 素材库");
-            item.put("owner", "来源待核验");
-            item.put("scope", "未登记授权信息");
-            item.put("proof", "");
-            item.put("reviewed", false);
-            item.put("uploadedAt", null);
-            item.put("lastUsedAt", lastUsedAt);
-            item.put("recentAt", lastUsedAt);
-            item.put("recentReason", "used");
-            item.put("url", image.get("url"));
-            item.put("available", true);
-            all.add(item);
-        }
+    public Map<String, Object> catalog(int page, int size, String type, String license, boolean recent, String origin) {
+        String originFilter = origin == null || origin.isBlank() ? null : AssetProvenance.normalize(origin);
+        List<Map<String, Object>> all = entries();
 
         Map<String, Long> counts = new LinkedHashMap<>();
         counts.put("image", all.stream().filter(item -> "image".equals(item.get("type"))).count());
+        counts.put("realImage", all.stream().filter(item -> "image".equals(item.get("type")) && "REAL".equals(item.get("imageOrigin"))).count());
+        counts.put("aiImage", all.stream().filter(item -> "image".equals(item.get("type")) && "AI".equals(item.get("imageOrigin"))).count());
+        counts.put("unknownImage", all.stream().filter(item -> "image".equals(item.get("type")) && "UNKNOWN".equals(item.get("imageOrigin"))).count());
         counts.put("audio", all.stream().filter(item -> "audio".equals(item.get("type"))).count());
         counts.put("video", all.stream().filter(item -> "video".equals(item.get("type"))).count());
         counts.put("authorized", all.stream().filter(item -> "AUTHORIZED".equals(item.get("licenseStatus"))).count());
@@ -100,9 +55,12 @@ public class AssetCatalogService {
         counts.put("blocked", all.stream().filter(item -> "BLOCKED".equals(item.get("licenseStatus"))).count());
 
         List<Map<String, Object>> filtered = all.stream()
+                .filter(item -> originFilter == null || ("image".equals(item.get("type")) && originFilter.equals(item.get("imageOrigin"))))
                 .filter(item -> type == null || type.isBlank() || type.equals(item.get("type")))
                 .filter(item -> license == null || license.isBlank()
                         || ("REVIEWED".equalsIgnoreCase(license) && Boolean.TRUE.equals(item.get("reviewed")))
+                        || ("UNREVIEWED".equalsIgnoreCase(license) && !Boolean.TRUE.equals(item.get("reviewed"))
+                        && !"BLOCKED".equals(item.get("licenseStatus")))
                         || ("LEGACY".equalsIgnoreCase(license) && "AUTHORIZED".equals(item.get("licenseStatus"))
                         && !Boolean.TRUE.equals(item.get("reviewed")))
                         || license.equalsIgnoreCase(String.valueOf(item.get("licenseStatus"))))
@@ -126,6 +84,71 @@ public class AssetCatalogService {
         return response;
     }
 
+    private List<Map<String, Object>> entries() {
+        Map<String, AssetUsage> usage = new HashMap<>();
+        usageRepository.findAll().forEach(item -> usage.put(item.getAssetKey(), item));
+        List<Map<String, Object>> all = new ArrayList<>();
+
+        for (Asset asset : assetRepository.findAll()) {
+            String key = "upload:" + asset.getId();
+            AssetUsage used = usage.get(key);
+            LocalDateTime lastUsedAt = used == null ? null : used.getLastUsedAt();
+            LocalDateTime recentAt = latest(asset.getUploadedAt(), lastUsedAt);
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", String.valueOf(asset.getId()));
+            item.put("sourceType", asset.getSourceType() == null ? "upload" : asset.getSourceType());
+            addProvenance(item, asset);
+            item.put("name", asset.getName());
+            item.put("type", asset.getType());
+            item.put("sizeBytes", asset.getSizeBytes());
+            item.put("licenseStatus", asset.getLicenseStatus());
+            item.put("source", asset.getSource());
+            item.put("owner", asset.getOwner());
+            item.put("scope", asset.getScope());
+            item.put("proof", asset.getProof());
+            item.put("reviewed", hasReviewedProof(asset));
+            item.put("uploadedAt", asset.getUploadedAt());
+            item.put("lastUsedAt", lastUsedAt);
+            item.put("recentAt", recentAt);
+            item.put("recentReason", lastUsedAt != null && Objects.equals(recentAt, lastUsedAt) ? "used"
+                    : "generated".equals(asset.getSourceType()) ? "generated" : "uploaded");
+            item.put("url", AssetProvenance.url(asset.getFilePath()));
+            item.put("available", asset.getFilePath() != null && Files.isRegularFile(Path.of(asset.getFilePath())));
+            all.add(item);
+        }
+
+        for (Map<String, Object> image : ragAssets.listAll()) {
+            String relative = String.valueOf(image.get("relativePath"));
+            AssetUsage used = usage.get("rag:" + relative);
+            LocalDateTime lastUsedAt = used == null ? null : used.getLastUsedAt();
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", "rag:" + relative);
+            item.put("sourceType", "rag");
+            item.put("imageOrigin", "REAL");
+            item.put("description", image.getOrDefault("description", image.get("fileName")));
+            item.put("sourceUrl", image.get("sourceUrl"));
+            item.put("indexStatus", "PENDING");
+            item.put("name", image.get("fileName"));
+            item.put("type", "image");
+            item.put("sizeBytes", null);
+            item.put("licenseStatus", "PENDING");
+            item.put("source", "本地 RAG 素材库");
+            item.put("owner", "来源待核验");
+            item.put("scope", "未登记授权信息");
+            item.put("proof", "");
+            item.put("reviewed", false);
+            item.put("uploadedAt", null);
+            item.put("lastUsedAt", lastUsedAt);
+            item.put("recentAt", lastUsedAt);
+            item.put("recentReason", "used");
+            item.put("url", image.get("url"));
+            item.put("available", true);
+            all.add(item);
+        }
+
+        return all;
+    }
+
     public List<Asset> requireAuthorizedImages(List<Long> assetIds) {
         if (assetIds == null || assetIds.isEmpty()) return List.of();
         List<Asset> result = new ArrayList<>();
@@ -144,6 +167,23 @@ public class AssetCatalogService {
         return result;
     }
 
+    /** 分镜手动选图允许未审核素材，仍拒绝受限素材、非图片和缺失文件。 */
+    public Asset requireSelectableImage(Long assetId) {
+        if (assetId == null) throw new IllegalArgumentException("素材 ID 不能为空");
+        Asset asset = assetRepository.findById(assetId)
+                .orElseThrow(() -> new IllegalArgumentException("素材不存在: " + assetId));
+        if (!"image".equals(asset.getType())) {
+            throw new IllegalArgumentException("所选素材不是图片: " + asset.getName());
+        }
+        if ("BLOCKED".equalsIgnoreCase(asset.getLicenseStatus())) {
+            throw new IllegalArgumentException("受限素材不能选用: " + asset.getName());
+        }
+        if (asset.getFilePath() == null || !Files.isRegularFile(Path.of(asset.getFilePath()))) {
+            throw new IllegalArgumentException("素材文件不存在: " + asset.getName());
+        }
+        return asset;
+    }
+
     public List<Asset> requireReviewedImages(List<Long> assetIds) {
         List<Asset> assets = requireAuthorizedImages(assetIds);
         for (Asset asset : assets) {
@@ -158,6 +198,25 @@ public class AssetCatalogService {
         String proof = asset.getProof();
         return "AUTHORIZED".equals(asset.getLicenseStatus()) && proof != null && !proof.isBlank()
                 && !proof.startsWith("LIC-BE-");
+    }
+
+    public static void addProvenance(Map<String, Object> item, Asset asset) {
+        item.put("imageOrigin", AssetProvenance.origin(asset));
+        item.put("description", asset.getDescription());
+        item.put("sourceUrl", asset.getSourceUrl());
+        item.put("generationProvider", asset.getGenerationProvider());
+        item.put("generationModel", asset.getGenerationModel());
+        item.put("generationJobId", asset.getGenerationJobId());
+        item.put("generationSeed", asset.getGenerationSeed());
+        item.put("width", asset.getWidth()); item.put("height", asset.getHeight());
+        item.put("indexStatus", asset.getIndexStatus() == null ? "PENDING" : asset.getIndexStatus());
+        item.put("indexError", asset.getIndexError());
+    }
+
+    public List<Map<String, Object>> allImages(String origin) {
+        String filter = origin == null || origin.isBlank() ? null : AssetProvenance.normalize(origin);
+        return entries().stream().filter(item -> "image".equals(item.get("type")))
+                .filter(item -> filter == null || filter.equals(item.get("imageOrigin"))).toList();
     }
 
     @Transactional

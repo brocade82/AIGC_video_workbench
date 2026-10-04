@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import type { AssetItem, AssetType, LicenseStatus, ShotLicense } from '@/types'
+import type { AssetItem, AssetType, ImageOrigin, LicenseStatus, ShotLicense } from '@/types'
 import { deleteAsset as deleteAssetApi, fetchAssetCatalog, uploadAsset as uploadAssetApi } from '@/api/modules'
 import type { AssetCatalogQuery } from '@/api/modules'
 
@@ -37,6 +37,10 @@ export function mapAsset(remote: any): AssetItem {
     uploadedAt: remote.uploadedAt ? String(remote.uploadedAt).replace('T', ' ').slice(0, 16) : '',
     url: remote.url || '',
     sourceType: remote.sourceType || 'upload',
+    imageOrigin: remote.imageOrigin || (remote.sourceType === 'rag' ? 'REAL' : 'UNKNOWN'),
+    description: remote.description || '', sourceUrl: remote.sourceUrl || '',
+    generationModel: remote.generationModel, generationJobId: remote.generationJobId,
+    indexStatus: remote.indexStatus || 'PENDING',
     lastUsedAt: remote.lastUsedAt ? String(remote.lastUsedAt).replace('T', ' ').slice(0, 16) : '',
     recentAt: remote.recentAt ? String(remote.recentAt).replace('T', ' ').slice(0, 16) : '',
     recentReason: remote.recentReason,
@@ -67,6 +71,9 @@ export const useAssetStore = defineStore('assets', () => {
   let requestNumber = 0
 
   const imageCount = computed(() => counts.value.image)
+  const realImageCount = computed(() => (counts.value as typeof counts.value & { realImage?: number }).realImage || 0)
+  const aiImageCount = computed(() => (counts.value as typeof counts.value & { aiImage?: number }).aiImage || 0)
+  const unknownImageCount = computed(() => (counts.value as typeof counts.value & { unknownImage?: number }).unknownImage || 0)
   const audioCount = computed(() => counts.value.audio)
   const videoCount = computed(() => counts.value.video)
   const authorizedCount = computed(() => counts.value.authorized)
@@ -96,10 +103,11 @@ export const useAssetStore = defineStore('assets', () => {
     }
   }
 
-  async function uploadAsset(file: File, source: string) {
+  async function uploadAsset(file: File, source: string, origin: ImageOrigin = 'UNKNOWN', description = '', sourceUrl = '') {
     const form = new FormData()
     form.append('file', file)
     form.append('source', source)
+    form.append('imageOrigin', origin); form.append('description', description); form.append('sourceUrl', sourceUrl)
     const result = await uploadAssetApi(form)
     return mapAsset({ ...result, sizeBytes: file.size, uploadedAt: result.uploadedAt || new Date().toISOString() })
   }
@@ -139,6 +147,7 @@ export const useAssetStore = defineStore('assets', () => {
     loading,
     error,
     imageCount,
+    realImageCount, aiImageCount, unknownImageCount,
     audioCount,
     videoCount,
     authorizedCount,

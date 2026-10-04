@@ -1,6 +1,7 @@
 package com.example.travelvideo.provider;
 
 import lombok.extern.slf4j.Slf4j;
+import com.example.travelvideo.service.VoiceLanguage;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -14,7 +15,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 免费 Edge TTS 配音提供者：调用微软神经语音模型生成中文旁白，无需 API Key。
+ * 免费 Edge TTS 配音提供者：按项目语种生成旁白，无需 API Key。
  */
 @Service
 @Slf4j
@@ -25,6 +26,9 @@ public class EdgeTtsAudioProvider {
 
     @Value("${free-tts.script-path:scripts/edge_tts_generate.py}")
     private String scriptPath;
+
+    @Value("${free-tts.english-voice:en-US-AriaNeural}")
+    private String englishVoice = "en-US-AriaNeural";
 
     public String generateVoice(String text, String emotion, String outputPath) throws Exception {
         return generateVoice(text, emotion, outputPath, null);
@@ -37,13 +41,19 @@ public class EdgeTtsAudioProvider {
             String outputPath,
             Double targetDurationSeconds
     ) throws Exception {
+        return generateVoice(text, emotion, outputPath, targetDurationSeconds, VoiceLanguage.CHINESE);
+    }
+
+    public String generateVoice(String text, String emotion, String outputPath,
+                                Double targetDurationSeconds, String language) throws Exception {
+        String normalizedLanguage = VoiceLanguage.normalize(language);
         File output = new File(outputPath);
         if (output.getParentFile() != null) {
             Files.createDirectories(output.getParentFile().toPath());
         }
         Path textFile = Files.createTempFile("edge_voice_", ".txt");
         Files.writeString(textFile, text == null ? "" : text, StandardCharsets.UTF_8);
-        SpeechStyle speechStyle = speechStyleFor(text, emotion, targetDurationSeconds);
+        SpeechStyle speechStyle = speechStyleFor(text, emotion, targetDurationSeconds, normalizedLanguage);
 
         String lastError = "unknown";
         for (int attempt = 1; attempt <= 3; attempt++) {
@@ -57,7 +67,7 @@ public class EdgeTtsAudioProvider {
             command.add("--output");
             command.add(output.getAbsolutePath());
             command.add("--voice");
-            command.add(voiceFor(emotion));
+            command.add(voiceFor(emotion, normalizedLanguage));
             command.addAll(tuningArguments(speechStyle));
 
             ProcessBuilder builder = new ProcessBuilder(command);
@@ -91,6 +101,10 @@ public class EdgeTtsAudioProvider {
     }
 
     SpeechStyle speechStyleFor(String text, String emotion, Double targetDurationSeconds) {
+        return speechStyleFor(text, emotion, targetDurationSeconds, VoiceLanguage.CHINESE);
+    }
+
+    SpeechStyle speechStyleFor(String text, String emotion, Double targetDurationSeconds, String language) {
         String value = emotion == null ? "" : emotion.toLowerCase();
         double emotionRate = 0;
         int pitchHz = 0;
@@ -108,7 +122,9 @@ public class EdgeTtsAudioProvider {
 
         double timingRate = 0;
         if (targetDurationSeconds != null && targetDurationSeconds > 0) {
-            double estimatedSeconds = Math.max(0.8, speechUnits(text) / 4.6);
+            double estimatedSeconds = VoiceLanguage.ENGLISH.equals(VoiceLanguage.normalize(language))
+                    ? Math.max(0.8, englishWordCount(text) / 2.6)
+                    : Math.max(0.8, speechUnits(text) / 4.6);
             timingRate = (estimatedSeconds / targetDurationSeconds - 1.0) * 100.0;
         }
         int ratePercent = (int) Math.round(clamp(Math.max(0, timingRate) + emotionRate, 0, 22));
@@ -140,11 +156,21 @@ public class EdgeTtsAudioProvider {
         return Math.max(min, Math.min(max, value));
     }
 
+    private int englishWordCount(String text) {
+        return text == null || text.isBlank() ? 1 : text.trim().split("\\s+").length;
+    }
+
     private String formatSigned(int value) {
         return value >= 0 ? "+" + value : Integer.toString(value);
     }
 
-    private String voiceFor(String emotion) {
+    String voiceFor(String emotion, String language) {
+        if (VoiceLanguage.ENGLISH.equals(VoiceLanguage.normalize(language))) {
+            if (englishVoice == null || !englishVoice.startsWith("en-")) {
+                throw new IllegalArgumentException("Edge 英文音色必须配置为 en- 开头的英语音色");
+            }
+            return englishVoice;
+        }
         if (emotion == null) {
             return "zh-CN-XiaoxiaoNeural";
         }

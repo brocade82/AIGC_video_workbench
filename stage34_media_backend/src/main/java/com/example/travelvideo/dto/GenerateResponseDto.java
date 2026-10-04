@@ -81,6 +81,15 @@ public class GenerateResponseDto {
         @JsonProperty("shot_id")
         private Integer shotId;
 
+        @JsonProperty("shot_type")
+        private String shotType;
+        @JsonProperty("prompt")
+        private String prompt;
+        @JsonProperty("start_time")
+        private String startTime;
+        @JsonProperty("end_time")
+        private String endTime;
+
         /**
          * 镜头时长，如"3s"
          */
@@ -152,6 +161,10 @@ public class GenerateResponseDto {
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class CandidateImageDto {
+        @JsonProperty("source")
+        private String source;
+        @JsonProperty("photographer_url")
+        private String photographerUrl;
         @JsonProperty("local_path")
         private String localPath;
         @JsonProperty("abs_path")
@@ -181,6 +194,10 @@ public class GenerateResponseDto {
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class RagSourceDto {
+        @JsonProperty("source_id") private String sourceId;
+        @JsonProperty("source_uri") private String sourceUri;
+        @JsonProperty("score") private Double score;
+        @JsonProperty("search_query") private String searchQuery;
         @JsonProperty("material_name")
         private String materialName;
         @JsonProperty("scene_type")

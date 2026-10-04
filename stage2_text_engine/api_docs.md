@@ -35,94 +35,44 @@
 | duration | string | 是 | 15s/30s/60s/90s/3min |
 | custom_materials | string | 否 | 自定义补充素材文本 |
 
-**响应格式（直接返回对象，不再套 `code/data`）**
-```json
-{
-  "schema_version": "2.0",
-  "title": "人间天堂·诗画西湖",
-  "total_duration": "30s",
-  "total_duration_seconds": 30,
-  "target_audience": "年轻人",
-  "style": "唯美抒情",
-  "city": "杭州",
-  "scenic_spot": "西湖",
-  "copywriting": "完整宣传文案",
-  "bgm_style": "轻柔古筝",
-  "storyboard": [
-    {
-      "shot_id": 1,
-      "duration": "5s",
-      "duration_seconds": 5,
-      "scene_type": "远景",
-      "visual_description": "无人机航拍西湖全景，晨雾缭绕",
-      "copywriting": "晨雾初起，西湖像一幅未干的水墨。",
-      "narration": "晨雾初起，西湖像一幅未干的水墨。",
-      "subtitle_zh": "晨雾初起，西湖像一幅未干的水墨。",
-      "subtitle_en": "Morning mist turns West Lake into a living ink painting.",
-      "emotion": "轻柔",
-      "bgm_style": "轻柔古筝渐入",
-      "transition": "dissolve",
-      "transition_duration_ms": 450,
-      "camera_movement": "航拍缓慢推进",
-      "search_query": "西湖 清晨 薄雾 航拍",
-      "continuity": {"time_of_day": "清晨", "weather": "薄雾"},
-      "candidate_images": [
-        {
-          "local_path": "img/pexels/example.jpg",
-          "image_url": "/assets/img/pexels/example.jpg",
-          "photographer": "Pexels Photographer",
-          "url": "https://www.pexels.com/photo/example/",
-          "score": 0.62
-        }
-      ]
-    }
-  ],
-  "rag_sources": [
-    {
-      "source_id": "rag-001",
-      "material_name": "西湖",
-      "scene_type": "景区推荐",
-      "snippet": "西湖，世界文化遗产、国家5A级景区...",
-      "score": 0.44
-    }
-  ]
-}
-```
-
----
-
-## 2. 海报文案生成
-
-### POST /api/generate-poster
-
-**请求参数**
-```json
-{
-  "city": "杭州",
-  "scenic_spot": "西湖",
-  "theme": "自然风光",
-  "style": "国风",
-  "custom_materials": ""
-}
-```
-
 **响应格式**
 ```json
 {
   "code": 0,
+  "message": "success",
   "data": {
-    "headline": "诗画西湖",
-    "subtitle": "人间天堂，千年一梦",
-    "body": "...",
-    "tagline": "杭州·西湖",
-    "style_keywords": ["水墨", "留白", "雅致"]
+    "title": "人间天堂·诗画西湖",
+    "total_duration": "30s",
+    "target_audience": "年轻人",
+    "style": "唯美抒情",
+    "city": "杭州",
+    "scenic_spot": "西湖",
+    "copywriting": "在杭州，有一座湖...",
+    "storyboard": [
+      {
+        "shot_id": 1,
+        "duration": "3s",
+        "scene_type": "远景",
+        "visual_description": "无人机航拍西湖全景，晨雾缭绕，三面云山环抱",
+        "narration": "在杭州，有一座湖，藏着江南最美的诗意",
+        "bgm_style": "轻柔古筝渐入",
+        "transition": "淡入"
+      }
+    ],
+    "rag_sources": [
+      {
+        "material_name": "西湖",
+        "scene_type": "景区推荐",
+        "snippet": "西湖，世界文化遗产、国家5A级景区..."
+      }
+    ]
   }
 }
 ```
 
 ---
 
-## 3. 素材检索
+## 2. 素材检索
 
 ### POST /api/search
 
@@ -152,7 +102,7 @@
 
 ---
 
-## 4. 城市/景区/非遗列表
+## 3. 城市/景区/非遗列表
 
 ### GET /api/options
 
@@ -175,10 +125,18 @@
 
 ---
 
-## 5. 健康检查
+## 4. 健康检查
 
 ### GET /api/health
 
 ```json
-{"status": "ok", "rag_loaded": true, "image_index_ready": true, "model_configured": true}
+{"status": "ok", "rag_loaded": true, "model_configured": true}
 ```
+
+## 5. 工作台接入更新（Schema 2.1）
+
+生成响应直接返回视频对象，保留 `shot_type`、`prompt`、`start_time`、`end_time`、候选图及来源。新增 `schema_version: "2.1"`、`total_duration_seconds`、逐镜头 `duration_seconds`、`copywriting`、`subtitle_zh`、`subtitle_en`、`subtitle`（中文 `||` English）、`emotion`、`camera_movement`、转场信息及检索引用。请求支持 `aspect_ratio`：`16:9`、`9:16`、`1:1`，默认 `16:9`。
+
+`POST /api/upload-materials` 使用 multipart 的 `files` 字段批量上传；`GET /api/materials` 返回 `{ "code": 0, "data": [...] }`，条目包含 `filename`、`kind`（image/text）、`size`，图片另有 `image_url`。`DELETE /api/materials/{kind}/{filename}` 移除后续生成参考文件。支持 JPG/JPEG/PNG/WebP/GIF 和 TXT/MD/TEXT；每批 20 个，图片单个 20 MB，文本单个 1 MB。重名保留两份，损坏文件整批拒绝。
+
+上传文本优先用于视频文案，图片列在每个镜头候选列表前面；图片索引暂不可用时仍保留上传候选图。健康检查增加 `schema_version`。

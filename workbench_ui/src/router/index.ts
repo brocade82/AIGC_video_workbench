@@ -16,6 +16,12 @@ const router = createRouter({
           meta: { title: '生成配置' }
         },
         {
+          path: 'text-tools',
+          name: 'text-tools',
+          component: () => import('@/views/TextToolsView.vue'),
+          meta: { title: '文旅资料' }
+        },
+        {
           path: 'tasks',
           name: 'tasks',
           component: () => import('@/views/TaskCenterView.vue'),
@@ -32,6 +38,9 @@ const router = createRouter({
           name: 'assets',
           component: () => import('@/views/AssetsView.vue'),
           meta: { title: '素材库' }
+        },
+        {
+          path: 'images', name: 'images', component: () => import('@/views/ImageGenerateView.vue'), meta: { title: 'AI 文生图' }
         },
         {
           path: 'videos',

@@ -66,7 +66,7 @@ class VideoServiceAudioIntegrationTest {
             double timelineDuration = service.composeTimeline(project,
                     List.of(scene, secondScene), List.of(withAudio.toString(), withAudio.toString()),
                     List.of(2, 2), timeline.toString(), ffmpeg.toString());
-            assertEquals(3.65, timelineDuration, 0.01);
+            assertEquals(3.64, timelineDuration, 0.01);
             assertTrue(audioRms(ffmpeg, timeline, 2.45, 0.30) > 80,
                     "多镜头合成后仍应保留源视频音乐");
         } finally {

@@ -12,6 +12,14 @@ class EdgeTtsAudioProviderTest {
     private final EdgeTtsAudioProvider provider = new EdgeTtsAudioProvider();
 
     @Test
+    void englishUsesAnEnglishVoiceAndNaturalWordBasedTiming() {
+        assertEquals("en-US-AriaNeural", provider.voiceFor("温暖", "en"));
+        assertEquals("zh-CN-XiaoxiaoNeural", provider.voiceFor(null, "zh"));
+        var style = provider.speechStyleFor("A quiet boat glides across the lake.", "温暖", 5.0, "en");
+        assertEquals("+0%", style.rate());
+    }
+
+    @Test
     void usesTargetDurationAndExcitedEmotionToChooseRateAndPitch() {
         EdgeTtsAudioProvider.SpeechStyle style = provider.speechStyleFor(
                 "灵峰、灵岩、大龙湫，三秒打卡雁荡山C位。", "激昂", 2.0);

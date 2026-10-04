@@ -2,12 +2,15 @@
 
 本目录把两个已有工程保留并串联，完成“阶段五：前端可视化工作台迭代 + 版权合规模块完善”：
 
-- `stage2_text_engine/`：已替换为阶段二新版成果，包含 114 段文本 RAG 索引、530 张 Pexels 图片向量索引、逐镜头 Schema 2.0 与候选配图
+- `ai文旅自动生成项目/`：阶段二源码基线，保留原生页面、文案分镜、检索及图片/文本上传功能
+- `stage2_text_engine/`：工作台运行的阶段二，已同步上述基线并适配 Schema 2.1，包含 114 段文本 RAG、530 张 Pexels 图片向量索引、片头片尾、英文提示词、连续时间码及双语字幕
 - `stage34_media_backend/`：原阶段三/四 Java Spring Boot 文生图、配音配乐、FFmpeg 合成工程（完整保留，并加入阶段五接口）
 - `workbench_ui/`：阶段五可视化工作台（分镜预览/编辑、素材替换、成片预览下载、合规中心）
 - `tools/ffmpeg.exe`：随项目提供的 FFmpeg，可离线合成演示 MP4
 
 工作台前端已使用 **Vue 3 + TypeScript + Vite + Element Plus + Pinia + Vue Router** 重写，源码位于 `workbench_ui/`，生产构建由 Java 后端直接托管。
+
+2026-10-03 已将新阶段二接入前端及阶段三四：生成参考素材上传、仅生成分镜、文旅资料检索、候选图选用、英文提示词编辑和片头片尾标题合成。使用及同步方法见 [阶段二替换说明](docs/STAGE2_REPLACEMENT.md)。
 
 背景音乐的当前可用选项和后续平台 API 接入方法见 [背景音乐模块说明](docs/背景音乐模块.md)。
 
@@ -139,8 +142,9 @@ python -m venv .venv
 ## 阶段五功能
 
 - 生成配置：填写浙江文旅短视频需求后，自动生成分镜并合成 MP4
-- 分镜工作台：时间线在线预览、镜头级文案/旁白/字幕/画面描述手动编辑、镜头前后移、重新生成分镜
-- 素材替换：分镜可按已审核的上传图片 ID 替换画面；本地 RAG 图片来源仍需单独核验
+- 分镜工作台：时间线与镜头图片/视频预览、镜头级文案/旁白/画面描述编辑、生成当前分镜视频、更新成片。重做整套分镜方案移至“更多操作”，确认后覆盖手动编辑与选图。详见 [分镜视频更新说明](docs/STORYBOARD_VIDEO_UPDATE.md)。
+- 素材替换：分镜可选用素材库中的上传、AI 生成和本地 RAG 图片，未审核图片也可选；界面区分未审核、已审核和受限，受限或文件缺失的素材不可选用。替换自动保存，审核状态保持原值；点击“重新生成当前分镜视频”使用已选图片生成这个镜头，然后点击“更新成片”复用其他有效片段并拼接。
+- 高清合成：镜头主体与相邻转场分别处理，最终顺序拼接；限制本地 FFmpeg 线程和进程数，避免把多路 2K 视频放在同一个大型滤镜图中。详见 [内存控制与重新合成说明](docs/VIDEO_COMPOSITION_MEMORY.md)。
 - 素材授权：新上传文件默认待审核；合规中心需审核令牌、真实凭证索引、权利人和使用范围才能标记授权。来源文字不能作为凭证。
 - 版权水印：合规中心由后端统一生成和读取 PNG LSB 格式标记；仅检测格式不能证明权属。MP4 当前保存旁路水印清单，未嵌入不可见水印。
 - 内容安全：后端在工作台项目、分镜及媒体生成入口拦截高风险文本和画面提示词；当前没有图像像素审核服务。
@@ -164,8 +168,10 @@ Stage2 不可用时完整模式会明确报错，不再静默使用本地演示�
 | GET | `/api/workbench/projects/{id}` | 项目/分镜/任务/合规详情 |
 | PUT | `/api/workbench/projects/{id}/storyboards` | 保存分镜顺序与编辑 |
 | PUT | `/api/workbench/storyboards/{id}` | 保存单个镜头 |
-| POST | `/api/workbench/storyboards/{id}/asset` | 选用已审核的上传图片替换画面 |
-| POST | `/api/workbench/storyboards/{id}/replacement` | 旧版直接上传替换已停用，返回 409；请先上传素材库并审核 |
+| POST | `/api/workbench/storyboards/{id}/asset` | 按素材 ID 替换为上传或 AI 图片，允许未审核素材，拒绝受限或缺失文件 |
+| POST | `/api/workbench/storyboards/{id}/library-asset` | 按内置 RAG 图片相对路径或 URL 替换画面 |
+| POST | `/api/workbench/storyboards/{id}/generate-video` | 使用已保存图片重生成当前镜头视频和所需配音，不重做分镜方案，不合成成片 |
+| POST | `/api/workbench/storyboards/{id}/replacement` | 旧版直接上传替换已停用，返回 409；请先上传到素材库 |
 | POST | `/api/workbench/projects/{id}/generate-media` | 素材生成（本地图片检索 + 所选图生视频服务 + Edge 配音） |
 | POST | `/api/workbench/projects/{id}/render` | FFmpeg 合成 MP4 |
 | GET | `/api/workbench/jobs/{id}` | 查询任务 |

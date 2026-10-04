@@ -8,22 +8,6 @@
 const API_BASE = window.location.origin;
 let currentResult = null; // 缓存当前生成结果
 
-const DEFAULT_ASSET_CATALOG = {
-    city: ['杭州', '宁波', '温州', '嘉兴', '湖州', '绍兴', '金华', '衢州', '舟山', '台州', '丽水'],
-    intangible: ['东阳木雕', '杭罗织造技艺', '湖笔制作技艺', '金华火腿腌制技艺', '蓝夹缬技艺', '龙泉宝剑锻制技艺', '龙泉青瓷烧制技艺', '瓯塑', '青田石雕', '庆元木拱桥传统营造技艺', '绍兴黄酒酿制技艺', '越剧'],
-    scenic: ['西湖', '雁荡山', '乌镇', '西塘古镇', '普陀山', '神仙居', '天台山', '仙都', '江郎山', '横店影视城', '南浔古镇', '西溪国家湿地公园', '千岛湖', '台州府城', '云和梯田'],
-};
-const ASSET_CATEGORY_LABELS = { city: '城市', intangible: '非遗文化', scenic: '场景' };
-const SCENIC_CITY = {
-    '西湖': '杭州', '千岛湖': '杭州', '西溪国家湿地公园': '杭州',
-    '乌镇': '嘉兴', '西塘古镇': '嘉兴', '南浔古镇': '湖州',
-    '云和梯田': '丽水', '仙都': '丽水', '台州府城': '台州', '天台山': '台州', '神仙居': '台州',
-    '雁荡山': '温州', '普陀山': '舟山', '横店影视城': '金华', '江郎山': '衢州',
-};
-let assetCatalog = { ...DEFAULT_ASSET_CATALOG };
-let activeAssetCategory = 'city';
-const selectedAssetItems = { city: '', intangible: '', scenic: '' };
-
 // ============================================================
 // DOM 元素
 // ============================================================
@@ -32,12 +16,13 @@ const $$ = (sel) => document.querySelectorAll(sel);
 
 const form = $('#generateForm');
 const btnGenerate = $('#btnGenerate');
-const btnPoster = $('#btnPoster');
 const btnLoadExample = $('#btnLoadExample');
 const btnClear = $('#btnClear');
 const statusBar = $('#statusBar');
 const loadingOverlay = $('#loadingOverlay');
 const loadingText = $('#loadingText');
+const materialFiles = $('#materialFiles');
+const uploadStatus = $('#uploadStatus');
 
 // ============================================================
 // 初始化
@@ -55,62 +40,22 @@ async function loadOptions() {
         if (json.code !== 0) throw new Error('加载选项失败');
         const data = json.data;
 
-        setupAssetCatalog(data);
+        populateSelect('city', data.cities);
+        populateSelect('scenic_spot', data.scenic_spots, true);
+        populateSelect('theme', data.themes);
         populateSelect('target_audience', data.target_audiences);
         populateSelect('video_style', data.video_styles);
         populateSelect('duration', data.durations);
     } catch (err) {
         console.error('加载选项失败:', err);
         // 使用默认选项作为降级方案
-        setupAssetCatalog({});
+        populateSelect('city', ['杭州','宁波','温州','嘉兴','湖州','绍兴','金华','衢州','舟山','台州','丽水']);
+        populateSelect('scenic_spot', ['西湖','雁荡山','乌镇','西塘古镇','普陀山','神仙居','天台山','仙都','江郎山','横店影视城','南浔古镇','西溪国家湿地公园','千岛湖','台州府城','云和梯田'], true);
+        populateSelect('theme', ['自然风光','人文历史','非遗文化','美食','综合']);
         populateSelect('target_audience', ['年轻人','家庭亲子','老年人','游客','商务']);
         populateSelect('video_style', ['大气磅礴','唯美抒情','活泼快剪','纪实人文','科技感']);
         populateSelect('duration', ['15s','30s','60s','90s','3min']);
     }
-}
-
-function setupAssetCatalog(data) {
-    assetCatalog = {
-        city: Array.isArray(data.cities) && data.cities.length ? data.cities : DEFAULT_ASSET_CATALOG.city,
-        // 后端尚未提供该字段时，使用 assets/img/intangible 的目录快照。
-        intangible: Array.isArray(data.intangible_items) && data.intangible_items.length
-            ? data.intangible_items : DEFAULT_ASSET_CATALOG.intangible,
-        scenic: Array.isArray(data.scenic_spots) && data.scenic_spots.length
-            ? data.scenic_spots : DEFAULT_ASSET_CATALOG.scenic,
-    };
-    selectAssetCategory('city');
-}
-
-function selectAssetCategory(category) {
-    activeAssetCategory = category;
-    $$('.asset-category-button').forEach(button => {
-        const active = button.dataset.assetCategory === category;
-        button.classList.toggle('active', active);
-        button.setAttribute('aria-selected', String(active));
-    });
-
-    const select = $('#asset_item');
-    select.innerHTML = '';
-    const placeholder = document.createElement('option');
-    placeholder.value = '';
-    placeholder.textContent = `请选择${ASSET_CATEGORY_LABELS[category]}下一级目录`;
-    select.appendChild(placeholder);
-    assetCatalog[category].forEach(item => {
-        const option = document.createElement('option');
-        option.value = item;
-        option.textContent = item;
-        select.appendChild(option);
-    });
-    select.disabled = false;
-    select.value = selectedAssetItems[category] || '';
-    updateAssetSelectionHint();
-}
-
-function updateAssetSelectionHint() {
-    const item = selectedAssetItems[activeAssetCategory];
-    $('#assetSelectionHint').textContent = item
-        ? `当前选择：${ASSET_CATEGORY_LABELS[activeAssetCategory]} / ${item}`
-        : `请选择「${ASSET_CATEGORY_LABELS[activeAssetCategory]}」下的具体目录`;
 }
 
 function populateSelect(id, options, hasEmpty = false) {
@@ -148,22 +93,11 @@ function populateSelect(id, options, hasEmpty = false) {
 // 事件绑定
 // ============================================================
 function bindEvents() {
-    $$('.asset-category-button').forEach(button => {
-        button.addEventListener('click', () => selectAssetCategory(button.dataset.assetCategory));
-    });
-    $('#asset_item').addEventListener('change', (event) => {
-        selectedAssetItems[activeAssetCategory] = event.target.value;
-        updateAssetSelectionHint();
-    });
-
     // 表单提交 → 生成视频文案分镜
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         await handleGenerate();
     });
-
-    // 海报生成按钮
-    btnPoster.addEventListener('click', handleGeneratePoster);
 
     // 加载示例
     btnLoadExample.addEventListener('click', loadExample);
@@ -171,14 +105,14 @@ function bindEvents() {
     // 清空
     btnClear.addEventListener('click', clearResults);
 
+    // 上传素材
+    materialFiles?.addEventListener('change', handleUpload);
+
     // Tab 切换
     $$('.tab').forEach(tab => {
         tab.addEventListener('click', () => switchTab(tab.dataset.tab));
     });
 
-    // 海报弹窗关闭
-    $('.modal-close')?.addEventListener('click', closePosterModal);
-    $('.modal-overlay')?.addEventListener('click', closePosterModal);
 }
 
 // ============================================================
@@ -223,42 +157,33 @@ async function handleGenerate() {
     }
 }
 
-async function handleGeneratePoster() {
-    const params = getFormParams();
-    if (!params) return;
+async function handleUpload() {
+    const files = materialFiles.files;
+    if (!files || files.length === 0) return;
 
-    // 海报只需要部分参数
-    const posterParams = {
-        city: params.city,
-        scenic_spot: params.scenic_spot,
-        theme: params.theme,
-        style: '国风',
-        custom_materials: params.custom_materials,
-    };
+    const formData = new FormData();
+    for (const f of files) formData.append('files', f);
 
-    showLoading('正在生成海报文案...');
+    uploadStatus.textContent = '上传中...';
+    uploadStatus.className = 'upload-status';
 
     try {
-        const res = await fetch(`${API_BASE}/api/generate-poster`, {
+        const res = await fetch(`${API_BASE}/api/upload-materials`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(posterParams),
+            body: formData,
         });
-
         if (!res.ok) {
             const err = await res.json();
             throw new Error(err.detail || `HTTP ${res.status}`);
         }
-
-        const result = await res.json();
-        showPosterModal(result);
-
+        const json = await res.json();
+        uploadStatus.textContent = `✅ 已上传 ${json.data.length} 个素材（生成时优先使用）`;
+        uploadStatus.className = 'upload-status success';
+        materialFiles.value = '';
     } catch (err) {
-        console.error('海报生成失败:', err);
-        statusBar.textContent = `❌ 海报生成失败：${err.message}`;
-        statusBar.className = 'status-bar error';
-    } finally {
-        hideLoading();
+        console.error('上传失败:', err);
+        uploadStatus.textContent = `❌ 上传失败：${err.message}`;
+        uploadStatus.className = 'upload-status error';
     }
 }
 
@@ -266,22 +191,9 @@ async function handleGeneratePoster() {
 // 表单处理
 // ============================================================
 function getFormParams() {
-    const selectedItem = selectedAssetItems[activeAssetCategory];
-    if (!selectedItem) {
-        statusBar.textContent = `❌ 请选择「${ASSET_CATEGORY_LABELS[activeAssetCategory]}」下的具体目录`;
-        statusBar.className = 'status-bar error';
-        return null;
-    }
-
-    const city = activeAssetCategory === 'city'
-        ? selectedItem
-        : (selectedAssetItems.city || SCENIC_CITY[selectedAssetItems.scenic] || DEFAULT_ASSET_CATALOG.city[0]);
-    const theme = activeAssetCategory === 'intangible'
-        ? selectedItem
-        : (selectedAssetItems.intangible || '综合');
-    const scenic_spot = activeAssetCategory === 'scenic'
-        ? selectedItem
-        : (selectedAssetItems.scenic || '');
+    const city = $('#city').value.trim();
+    const scenic_spot = $('#scenic_spot').value.trim();
+    const theme = $('#theme').value;
     const target_audience = $('#target_audience').value;
     const video_style = $('#video_style').value;
     const duration = $('#duration').value;
@@ -303,12 +215,9 @@ function getFormParams() {
 }
 
 function loadExample() {
-    selectedAssetItems.city = '杭州';
-    selectedAssetItems.intangible = '';
-    selectedAssetItems.scenic = '西湖';
-    selectAssetCategory('city');
-    $('#asset_item').value = '杭州';
-    updateAssetSelectionHint();
+    $('#city').value = '杭州';
+    $('#scenic_spot').value = '西湖';
+    $('#theme').value = '自然风光';
     $('#target_audience').value = '年轻人';
     $('#video_style').value = '唯美抒情';
     $('#duration').value = '30s';
@@ -371,41 +280,64 @@ function renderStoryboard(data) {
         return;
     }
 
-    container.innerHTML = data.storyboard.map(shot => `
-        <div class="shot-card">
+    container.innerHTML = data.storyboard.map(shot => {
+        const shotType = shot.shot_type || '正片';
+        const isOpening = shotType === '片头';
+        const isEnding = shotType === '片尾';
+        const cardClass = isOpening ? 'shot-card shot-opening' : isEnding ? 'shot-card shot-ending' : 'shot-card';
+        const startTime = shot.start_time || '00:00';
+        const endTime = shot.end_time || '';
+
+        return `
+        <div class="${cardClass}">
             <div class="shot-number">
                 <span class="num">${shot.shot_id}</span>
                 <span>/ ${data.storyboard.length}</span>
             </div>
             <div class="shot-meta">
-                <span>⏱ ${shot.duration}</span>
-                <span>🎥 ${shot.scene_type}</span>
-                <span>🔀 ${shot.transition || '切'}</span>
+                ${shotType !== '正片' ? `<span class="shot-type-badge">${escapeHtml(shotType)}</span>` : ''}
+                <span>⏱ ${escapeHtml(startTime)}–${escapeHtml(endTime)}</span>
+                <span>🎥 ${escapeHtml(shot.scene_type)}</span>
+                <span>🔀 ${escapeHtml(shot.transition || '切')}</span>
             </div>
             <div class="shot-visual">${escapeHtml(shot.visual_description)}</div>
             <div class="shot-narration">🗣 ${escapeHtml(shot.narration)}</div>
+            ${shot.prompt ? `<div class="shot-prompt">🎬 AI提示词：${escapeHtml(shot.prompt)}</div>` : ''}
             <div class="shot-bgm">
                 <span>🎵 ${escapeHtml(shot.bgm_style)}</span>
             </div>
             ${renderShotImages(shot)}
         </div>
-    `).join('');
+    `;
+    }).join('');
 }
 
 function renderShotImages(shot) {
-    const images = shot.candidate_images || [];
-    if (!images.length) return '';
+    const imgs = shot.candidate_images || [];
+    if (!imgs.length) return '';
     return `
         <div class="shot-images">
             <div class="shot-images-label">🖼 候选配图</div>
             <div class="shot-images-grid">
-                ${images.map(image => `
+                ${imgs.map(img => {
+                    const isUser = img.source === 'user';
+                    const credit = img.photographer ? `© ${img.photographer}` : '';
+                    const metaHtml = isUser
+                        ? '用户素材'
+                        : `${(img.score * 100).toFixed(0)}% · ${escapeHtml(img.query || '')}`;
+                    const creditHtml = isUser
+                        ? '📤 用户上传'
+                        : `${credit ? `${escapeHtml(credit)} · ` : ''}<a href="${escapeHtml(img.url || '')}" target="_blank" rel="noopener noreferrer">Pexels 图库</a>`;
+                    return `
                     <figure class="shot-image-item">
-                        <img src="${escapeHtml(image.image_url || '')}"
-                             alt="${escapeHtml(image.alt || '')}" loading="lazy">
-                        <figcaption>${(Number(image.score || 0) * 100).toFixed(0)}% · ${escapeHtml(image.query || '')}</figcaption>
+                        <img src="${escapeHtml(img.image_url || '')}" alt="${escapeHtml(img.alt || '')}" loading="lazy">
+                        <figcaption>
+                            <span class="img-meta">${metaHtml}</span>
+                            <span class="img-credit">${creditHtml}</span>
+                        </figcaption>
                     </figure>
-                `).join('')}
+                `;
+                }).join('')}
             </div>
         </div>
     `;
@@ -447,55 +379,17 @@ function switchTab(tabName) {
 }
 
 // ============================================================
-// 海报弹窗
-// ============================================================
-function showPosterModal(data) {
-    const content = $('#posterContent');
-    content.innerHTML = `
-        <div class="poster-field headline">
-            <div class="field-label">主标题</div>
-            <div class="field-value">${escapeHtml(data.headline)}</div>
-        </div>
-        <div class="poster-field">
-            <div class="field-label">副标题</div>
-            <div class="field-value">${escapeHtml(data.subtitle)}</div>
-        </div>
-        <div class="poster-field">
-            <div class="field-label">正文</div>
-            <div class="field-value">${escapeHtml(data.body)}</div>
-        </div>
-        <div class="poster-field">
-            <div class="field-label">底部标语</div>
-            <div class="field-value">${escapeHtml(data.tagline)}</div>
-        </div>
-        <div class="poster-field">
-            <div class="field-label">风格关键词</div>
-            <div class="poster-keywords">
-                ${(data.style_keywords || []).map(k => `<span class="kw-tag">${escapeHtml(k)}</span>`).join('')}
-            </div>
-        </div>
-    `;
-    $('#posterModal').style.display = 'flex';
-}
-
-function closePosterModal() {
-    $('#posterModal').style.display = 'none';
-}
-
-// ============================================================
 // Loading
 // ============================================================
 function showLoading(text) {
     loadingText.textContent = text;
     loadingOverlay.style.display = 'flex';
     btnGenerate.disabled = true;
-    btnPoster.disabled = true;
 }
 
 function hideLoading() {
     loadingOverlay.style.display = 'none';
     btnGenerate.disabled = false;
-    btnPoster.disabled = false;
 }
 
 // ============================================================
@@ -512,9 +406,6 @@ function escapeHtml(str) {
 // 键盘快捷键
 // ============================================================
 document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-        closePosterModal();
-    }
     // Ctrl+Enter 提交表单
     if (e.ctrlKey && e.key === 'Enter') {
         form.dispatchEvent(new Event('submit'));

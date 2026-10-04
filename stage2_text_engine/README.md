@@ -1,6 +1,6 @@
 # 🏯 浙江文旅AI自动生成系统
 
-基于 **RAG + LLM 多智能体** 的浙江文旅视频文案/分镜脚本/海报文案自动生成系统。
+基于 **RAG + LLM 多智能体** 的浙江文旅视频文案/分镜脚本自动生成系统。
 
 ## 系统架构
 
@@ -10,13 +10,13 @@
     ▼
 ┌──────────────┐    ┌──────────────────┐    ┌─────────────────┐
 │  RAG 向量检索  │───▶│  统筹智能体(策划)  │───▶│  文案智能体(撰稿)  │
-│ (114段文旅索引)│    └──────────────────┘    └─────────────────┘
+│ (38类文旅素材) │    └──────────────────┘    └─────────────────┘
 └──────────────┘                                      │
                                                       ▼
-┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
-│  前端展示页面     │◀───│  分镜智能体(拆分)  │───▶│ Pexels 图片向量匹配│
-│ (分镜/文案/候选图)│    └──────────────────┘    │ (530张本地图片)   │
-└─────────────────┘                              └─────────────────┘
+┌─────────────────┐    ┌──────────────────┐
+│  前端展示页面     │◀───│  分镜智能体(拆分)  │
+│ (分镜脚本/文案)  │    └──────────────────┘
+└─────────────────┘
 ```
 
 ## 快速开始
@@ -36,17 +36,20 @@ python build_vector_db.py
 cd ..
 ```
 
-### 3. 配置 DeepSeek
+### 3. 配置 LLM API Key
 
-在项目根目录复制 `.env.example` 为 `.env`，在本机填写 `LLM_API_KEY`。该密钥仅供阶段二文案、分镜和海报文案使用；阶段三四图生视频改用独立的 `MINIMAX_API_KEY`。根目录 `.env` 已被 Git 忽略，阶段二目录下的 `.env` 也仍可用于单独配置。
+```bash
+# Windows CMD
+set LLM_API_KEY=your-api-key
 
-```dotenv
-LLM_API_KEY=你的DeepSeek API Key
-LLM_API_BASE=https://api.deepseek.com/v1
-LLM_MODEL=deepseek-chat
+# Windows PowerShell
+$env:LLM_API_KEY="your-api-key"
+
+# Linux / Mac
+export LLM_API_KEY=your-api-key
 ```
 
-也可直接设置系统环境变量 `LLM_API_KEY`。DeepSeek 负责阶段二文案、分镜和海报文案，阶段三四的视频生成使用独立的视频模型配置。
+默认使用 DeepSeek API（`https://api.deepseek.com/v1`），也可在 `backend/config.py` 中修改为其他 OpenAI 兼容接口。
 
 ### 4. 启动服务
 
@@ -69,7 +72,7 @@ python run.py --no-reload        # 生产模式（禁用热重载）
 ## 项目结构
 
 ```
-stage2_text_engine/
+ai文旅自动生成项目/
 ├── run.py                     # 🔧 一键启动脚本
 ├── requirements.md            # 📋 需求功能清单
 ├── api_docs.md                # 📘 接口文档
@@ -77,8 +80,6 @@ stage2_text_engine/
 ├── backend/                   # 🖥️ 后端服务
 │   ├── main.py                #   FastAPI 入口
 │   ├── agent.py               #   LLM 多智能体模块
-│   ├── pexels_search.py       #   分镜到本地图片的向量检索
-│   ├── pexels_fetcher.py      #   可选的 Pexels 图片增量抓取
 │   ├── rag_service.py         #   RAG 检索服务
 │   ├── storyboard_schema.py   #   结构化数据模型
 │   ├── config.py              #   全局配置
@@ -94,20 +95,23 @@ stage2_text_engine/
     │   ├── city/              #   11 个浙江城市
     │   ├── scenic/            #   15 个核心景区
     │   └── intangible/        #   12 项非遗文化
-    ├── assets/img/            #   图片素材（166张浙江素材 + 530张Pexels）
-    ├── assets/pexels_index/   #   530张图片的本地向量索引
-    └── chroma_db/             #   114段文本向量索引（已构建）
+    ├── assets/img/            #   图片素材（166 张旧素材 + 530 张 Pexels）
+    └── chroma_db/             #   向量索引（已构建）
 ```
 
 ## API 接口
 
+2026-10-03 工作台接入更新：此项目作为阶段二源码基线，提供原生页面、文案分镜、资料检索与素材上传接口；增加 Schema 2.1、逐镜头文案/双语字幕、精确总时长、持久上传列表与移除。源码同步到 `../stage2_text_engine` 运行，完整说明见 [工作台接入说明](../docs/STAGE2_REPLACEMENT.md)。
+
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | `/api/generate` | 生成视频文案+分镜脚本 |
-| POST | `/api/generate-poster` | 生成海报文案 |
 | POST | `/api/search` | RAG 素材检索 |
 | GET  | `/api/options` | 获取下拉框可选项 |
 | GET  | `/api/health` | 健康检查 |
+| POST | `/api/upload-materials` | 图片/文本批量持久上传 |
+| GET | `/api/materials` | 已上传素材列表 |
+| DELETE | `/api/materials/{kind}/{filename}` | 移除后续生成参考素材 |
 
 详见 [api_docs.md](api_docs.md)
 
@@ -123,6 +127,6 @@ stage2_text_engine/
 |------|------|
 | 向量检索 | ChromaDB / BGE-small-zh-v1.5 / NumPy |
 | 后端框架 | FastAPI + Uvicorn |
-| LLM 调用 | DeepSeek OpenAI 兼容接口（deepseek-chat） |
+| LLM 调用 | OpenAI 兼容接口（适配 DeepSeek/智谱/千问等） |
 | 前端 | 原生 HTML/CSS/JS（江南水墨风格） |
 | 数据格式 | Pydantic v2 校验 |

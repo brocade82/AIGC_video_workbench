@@ -16,9 +16,9 @@ from openai import OpenAI
 
 from backend.config import LLM_CONFIG, DURATION_SHOT_COUNT
 from backend.rag_service import get_rag_service
+from backend.user_materials import get_text_context
 from backend.storyboard_schema import (
     GenerateRequest, GenerateResponse, StoryboardShot, RagSource,
-    PosterRequest, PosterResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -55,83 +55,32 @@ COPYWRITER_SYSTEM = """你是一位浙江文旅宣传片金牌撰稿人，擅长
 }
 """
 
-STORYBOARD_SYSTEM = """你是一位专业的影视分镜师，精通宣传片、短视频的分镜设计。
-你需要将给定的宣传文案拆分为专业的视频分镜脚本。
-
+STORYBOARD_SYSTEM = """你是一位专业影视分镜师。请基于给定文案与真实素材生成完整分镜。
 要求：
-1. 每个镜头都独立标注：景别、画面描述、本镜头文案、旁白/台词、字幕、配乐、转场和镜头运动
-2. 景别多样化：远景→全景→中景→近景→特写穿插使用，避免单调
-3. 每个镜头的 copywriting 和 narration 只能包含当前镜头内容，不得放入整篇脚本
-4. 画面描述具体可执行：包含构图、色彩、运动方向、光线氛围
-5. 配乐与画面情绪同步
-6. transition 只能使用 cut、fade、dissolve、slideleft、slideright
-7. continuity 需约束地点、时段、天气、主体状态和运动方向，避免相邻镜头跳变
-8. 每个镜头必须同时提供非空的 subtitle_zh 和 subtitle_en；英文必须准确翻译中文，不得省略任一语言
-
-镜头数量参考：{shot_count_range}个
-
-请严格按照以下JSON格式输出（只输出JSON对象，不要其他内容）：
-{"shots": [
-  {
-    "shot_id": 1,
-    "scene_type": "远景",
-    "visual_description": "无人机航拍，清晨薄雾中西湖全景缓缓展开，苏堤如绿色丝带横贯湖面，柔和的暖金色晨光照亮远山轮廓",
-    "copywriting": "清晨薄雾中的西湖被第一缕阳光唤醒。",
-    "narration": "在杭州，有一座湖，藏着江南最美的诗意",
-    "subtitle_zh": "在杭州，有一座湖，藏着江南最美的诗意",
-    "subtitle_en": "In Hangzhou, a lake holds the poetry of Jiangnan.",
-    "emotion": "轻柔",
-    "bgm_style": "轻柔古筝散音渐入，伴随环境鸟鸣",
-    "transition": "dissolve",
-    "transition_note": "利用湖面高光自然叠化",
-    "camera_movement": "航拍缓慢推进",
-    "search_query": "西湖 清晨 薄雾 航拍",
-    "continuity": {
-      "location": "西湖湖面",
-      "time_of_day": "清晨",
-      "weather": "薄雾",
-      "subject": "木质游船",
-      "subject_state": "从右向左驶入",
-      "screen_direction": "right_to_left",
-      "previous_shot_relation": "开场镜头"
-    }
-  }
-]}
+1. 第一个镜头为片头（标题卡），最后一个为片尾（落款/品牌标语），其他为正片。
+2. 每个镜头提供独立 copywriting、实际朗读的 narration、非空中英双语 subtitle_zh/subtitle_en；不得将整篇文案放入单镜头。
+3. 片头片尾必须提供英文 prompt，描述画面主体、构图、风格、运镜、光线；正片也可提供。文字应由后期标题卡排版呈现。
+4. 每个镜头提供 duration（如 3s）；片头片尾建议 2-4 秒，正片按内容重点分配；总和应匹配目标时长。
+5. 景别多样，画面描述具体可执行；配乐贴合情绪；camera_movement 描述运镜。
+6. transition 可使用切/淡入/淡出/叠化/左滑/右滑，或 cut/fade/dissolve/slideleft/slideright。
+7. continuity 记录地点、时间、天气、主体状态及运动方向，避免相邻镜头跳变。
+镜头数量参考：{shot_count_range} 个（含片头片尾）。
+只输出 JSON 对象，格式：
+{"shots":[{"shot_id":1,"shot_type":"片头","duration":"3s","scene_type":"特写",
+"visual_description":"清晨西湖上叠加水墨标题卡","copywriting":"西湖晨光","narration":"西湖晨光",
+"subtitle_zh":"西湖晨光","subtitle_en":"Morning Light on West Lake","emotion":"轻柔",
+"bgm_style":"古筝泛音","transition":"淡入","camera_movement":"缓慢推进",
+"prompt":"cinematic opening title card, ink wash style, soft morning light, slow push in",
+"search_query":"西湖 清晨","continuity":{"location":"西湖","time_of_day":"清晨"}}]}
 """
-
-BILINGUAL_SUBTITLE_REPAIR_SYSTEM = """你是一位专业的中英双语字幕翻译与校对员。
-请只补齐输入中缺失的中文字幕或英文字幕，保持原意、地名和文化专名准确，不得增加新事实。
-中文字幕应自然凝练，英文字幕应适合文旅短片阅读。
-
-严格输出以下 JSON，不要输出解释：
-{"shots": [
-  {
-    "repair_id": 0,
-    "subtitle_zh": "非空中文字幕",
-    "subtitle_en": "Non-empty English subtitle"
-  }
-]}
-"""
-
-POSTER_SYSTEM = """你是一位资深的海报文案设计师，擅长为文旅宣传创作抓人眼球的标题和文案。
-请根据用户需求和RAG素材，创作一份海报文案。
-
-严格按以下JSON格式输出：
-{
-  "headline": "主标题（精炼有力，8字以内为佳）",
-  "subtitle": "副标题（补充说明，12字以内）",
-  "body": "正文（20-40字，渲染氛围）",
-  "tagline": "底部标语（如：杭州·西湖 / 诗画浙江欢迎您）",
-  "style_keywords": ["风格关键词1", "关键词2", "关键词3"]
-}
-"""
-
 
 # ============================================================
 # LLM 调用封装
 # ============================================================
 
 def _get_client() -> OpenAI:
+    if not LLM_CONFIG["api_key"] or LLM_CONFIG["api_key"] == "your-api-key-here":
+        raise RuntimeError("请在项目 .env 中配置 LLM_API_KEY")
     return OpenAI(
         base_url=LLM_CONFIG["api_base"],
         api_key=LLM_CONFIG["api_key"],
@@ -167,7 +116,22 @@ def _parse_json(text: str) -> dict:
     return json.loads(text)
 
 
+BILINGUAL_SUBTITLE_REPAIR_SYSTEM = """你是一位专业的中英双语字幕翻译与校对员。
+请只补齐输入中缺失的中文字幕或英文字幕，保持原意、地名和文化专名准确，不得增加新事实。
+中文字幕应自然凝练，英文字幕应适合文旅短片阅读。
+
+严格输出以下 JSON，不要输出解释：
+{"shots": [
+  {
+    "repair_id": 0,
+    "subtitle_zh": "非空中文字幕",
+    "subtitle_en": "Non-empty English subtitle"
+  }
+]}
+"""
+
 DURATION_SECONDS = {"15s": 15, "30s": 30, "60s": 60, "90s": 90, "3min": 180}
+
 TRANSITION_DURATION_MS = {
     "cut": 40,
     "fade": 450,
@@ -175,7 +139,6 @@ TRANSITION_DURATION_MS = {
     "slideleft": 350,
     "slideright": 350,
 }
-
 
 def _normalize_transition(value: str, is_last: bool = False) -> str:
     if is_last:
@@ -193,10 +156,8 @@ def _normalize_transition(value: str, is_last: bool = False) -> str:
         return "slideright"
     return "cut"
 
-
 def _split_copywriting(copywriting: str) -> list[str]:
     return [part.strip() for part in re.split(r"(?i)\s*/shot/\s*", copywriting or "") if part.strip()]
-
 
 def _emotion_for(style: str, index: int) -> str:
     if "活泼" in style or "快剪" in style:
@@ -205,13 +166,11 @@ def _emotion_for(style: str, index: int) -> str:
         return "激昂" if index % 2 == 0 else "庄重"
     return "轻柔" if index % 2 == 0 else "温暖"
 
-
 def _clean_text(value) -> str:
     """把 LLM 的 null 等非文本空值统一为真正的空字符串。"""
     if value is None:
         return ""
     return str(value).strip()
-
 
 def _ensure_bilingual_subtitles(shots_list: list[dict]) -> list[dict]:
     """
@@ -282,6 +241,66 @@ def _ensure_bilingual_subtitles(shots_list: list[dict]) -> list[dict]:
     return normalized_shots
 
 
+def _parse_duration(dur) -> float:
+    """解析镜头时长字符串为秒数，支持 '3s'/'3'/'2.5s'/'0.5' 等，解析失败返回 3 秒"""
+    s = str(dur).strip().lower().replace("秒", "").replace("s", "").strip()
+    try:
+        return float(s)
+    except ValueError:
+        return 3.0
+
+
+def _format_timecode(seconds: float) -> str:
+    """秒数 → MM:SS 时间码（如 65 → 01:05）"""
+    seconds = max(0, int(round(seconds)))
+    m, s = divmod(seconds, 60)
+    return f"{m:02d}:{s:02d}"
+
+
+def _allocate_durations(shots: list[dict], total_seconds: int) -> list[int]:
+    """保留短片头片尾，按模型给出的正片权重分配剩余整秒，精确匹配总长。"""
+    import math
+    count = len(shots)
+    if count * 2 > total_seconds:
+        raise RuntimeError("分镜过多，无法在目标时长内为每个镜头分配至少 2 秒")
+    weights = [_parse_duration(s.get("duration", "3s")) for s in shots]
+    weights = [w if math.isfinite(w) and w > 0 else 3.0 for w in weights]
+    durations = [2] * count
+    if count == 2:
+        indexes = list(range(count))
+    else:
+        # 给正片预留最低时长，再使用不超过 4 秒的片头和片尾。
+        room = total_seconds - count * 2
+        for index in [0, count - 1]:
+            extra = min(room, max(0, min(4, round(weights[index])) - 2))
+            durations[index] += extra
+            room -= extra
+        indexes = list(range(1, count - 1))
+    remaining = total_seconds - sum(durations)
+    weight_sum = sum(weights[i] for i in indexes)
+    shares = {i: remaining * weights[i] / weight_sum for i in indexes}
+    for i in indexes:
+        durations[i] += math.floor(shares[i])
+    remainder = total_seconds - sum(durations)
+    for i in sorted(indexes, key=lambda i: (-(shares[i] % 1), i))[:remainder]:
+        durations[i] += 1
+    return durations
+
+
+def _build_rag_context(rag_service, city: str, scenic_spot: str, theme: str, custom_materials: str) -> str:
+    """RAG 检索素材，并前置用户上传的文本素材（用户素材优先）"""
+    ctx = rag_service.search_for_generation(
+        city=city,
+        scenic_spot=scenic_spot or "",
+        theme=theme,
+        custom_materials=custom_materials or "",
+    )
+    user_text = get_text_context()
+    if user_text:
+        ctx = user_text + "\n\n" + ctx
+    return ctx
+
+
 # ============================================================
 # 多智能体流水线
 # ============================================================
@@ -300,28 +319,23 @@ def generate_storyboard(req: GenerateRequest) -> GenerateResponse:
 
     # ===== Step 1: RAG 检索 =====
     logger.info(f"[Step 1/4] RAG 检索中... 城市={req.city}, 景区={req.scenic_spot}")
-    rag_context = rag_service.search_for_generation(
-        city=req.city,
-        scenic_spot=req.scenic_spot or "",
-        theme=req.theme,
-        custom_materials=req.custom_materials or "",
-    )
+    rag_context = _build_rag_context(rag_service, req.city, req.scenic_spot, req.theme, req.custom_materials)
 
-    # 构建 RAG 来源列表
+    # 构建 RAG 来源列表（有景区查景区，没景区查城市，二者不做关联）
+    search_subject = req.scenic_spot or req.city
     raw_results = rag_service.search(
-        query=f"{req.city} {req.scenic_spot or ''} {req.theme}",
+        query=f"{search_subject} {req.theme}",
         top_k=5,
     )
-    search_query = f"{req.city} {req.scenic_spot or ''} {req.theme}".strip()
     rag_sources = [
         RagSource(
             source_id=f"rag-{i:03d}",
+            source_uri=f"material://{r['material_name']}",
+            score=r.get("score", 0.0),
+            search_query=f"{search_subject} {req.theme}",
             material_name=r["material_name"],
             scene_type=r["scene_type"],
             snippet=r["content"][:200] + "..." if len(r["content"]) > 200 else r["content"],
-            source_uri=f"material://{r['material_name']}",
-            score=r.get("score", 0.0),
-            search_query=search_query,
         )
         for i, r in enumerate(raw_results, 1)
     ]
@@ -335,6 +349,7 @@ def generate_storyboard(req: GenerateRequest) -> GenerateResponse:
 - 目标人群：{req.target_audience}
 - 视频风格：{req.video_style}
 - 视频时长：{req.duration}
+- 画幅比例：{req.aspect_ratio}
 - 自定义素材：{req.custom_materials or '无'}
 
 ══════════ RAG检索素材（浙江本地事实依据）══════════
@@ -398,99 +413,55 @@ def generate_storyboard(req: GenerateRequest) -> GenerateResponse:
     else:
         shots_list = shots_data
 
-    if not shots_list:
-        raise RuntimeError("分镜智能体未返回任何镜头")
-
+    if not isinstance(shots_list, list) or len(shots_list) < 2:
+        raise RuntimeError("分镜至少需要片头和片尾两个镜头，请重新生成")
     shots_list = _ensure_bilingual_subtitles(shots_list)
-
-    total_seconds = DURATION_SECONDS.get(req.duration, 30)
-    base_duration, remainder = divmod(total_seconds, len(shots_list))
-    copywriting_segments = _split_copywriting(copywriting)
+    # 保留新项目的片头片尾结构，同时校正镜头总长并生成连续时间码。
+    for i, shot in enumerate(shots_list):
+        shot["shot_type"] = "片头" if i == 0 else "片尾" if i == len(shots_list) - 1 else "正片"
+    total_seconds = DURATION_SECONDS.get(req.duration)
+    if total_seconds is None:
+        raise ValueError("不支持的视频时长")
+    durations = _allocate_durations(shots_list, total_seconds)
+    segments = _split_copywriting(copywriting)
     storyboard = []
-    for i, shot_data in enumerate(shots_list):
-        narration = _clean_text(shot_data.get("narration"))
-        shot_copywriting = _clean_text(shot_data.get("copywriting"))
-        if not shot_copywriting and i < len(copywriting_segments):
-            shot_copywriting = copywriting_segments[i]
-        if not shot_copywriting:
-            shot_copywriting = narration
-
-        subtitle_zh = _clean_text(shot_data.get("subtitle_zh"))
-        subtitle_en = _clean_text(shot_data.get("subtitle_en"))
-        subtitle = f"{subtitle_zh}||{subtitle_en}"
-        transition = _normalize_transition(
-            shot_data.get("transition", "cut"),
-            is_last=i == len(shots_list) - 1,
-        )
-        duration_seconds = base_duration + (1 if i < remainder else 0)
-        visual_description = str(shot_data.get("visual_description", "")).strip()
-        continuity = shot_data.get("continuity")
-        if not isinstance(continuity, dict):
-            continuity = {}
-
+    current_time = 0
+    for i, shot in enumerate(shots_list):
+        duration_seconds = durations[i]
+        shot_copy = _clean_text(shot.get("copywriting"))
+        if not shot_copy and len(segments) == len(shots_list):
+            shot_copy = segments[i]
+        shot_copy = shot_copy or _clean_text(shot.get("narration"))
+        transition_raw = _clean_text(shot.get("transition")) or "切"
+        transition_code = _normalize_transition(transition_raw, i == len(shots_list) - 1)
+        prompt = _clean_text(shot.get("prompt"))
+        if not prompt and shot["shot_type"] != "正片":
+            prompt = ("cinematic opening title card" if i == 0 else "cinematic closing brand card") + ", ink wash style, elegant composition, soft light, slow camera movement"
+        zh, en = shot["subtitle_zh"], shot["subtitle_en"]
+        continuity = shot.get("continuity")
+        visual = _clean_text(shot.get("visual_description"))
         storyboard.append(StoryboardShot(
-            shot_id=i + 1,
-            duration=f"{duration_seconds}s",
-            duration_seconds=float(duration_seconds),
-            scene_type=shot_data.get("scene_type", "中景"),
-            visual_description=visual_description,
-            copywriting=shot_copywriting,
-            narration=narration,
-            subtitle=subtitle,
-            subtitle_zh=subtitle_zh,
-            subtitle_en=subtitle_en,
-            emotion=shot_data.get("emotion") or _emotion_for(req.video_style, i),
-            bgm_style=shot_data.get("bgm_style", ""),
-            transition=transition,
-            transition_duration_ms=TRANSITION_DURATION_MS[transition],
-            transition_note=shot_data.get("transition_note", ""),
-            camera_movement=shot_data.get("camera_movement", "固定"),
-            search_query=shot_data.get("search_query")
-                or f"{req.scenic_spot or req.city} {visual_description[:60]}",
-            rag_source_ids=[],
-            continuity=continuity,
+            shot_id=i + 1, shot_type=shot["shot_type"], duration=f"{duration_seconds}s",
+            duration_seconds=float(duration_seconds), start_time=_format_timecode(current_time),
+            end_time=_format_timecode(current_time + duration_seconds),
+            scene_type=_clean_text(shot.get("scene_type")) or "中景", visual_description=visual,
+            copywriting=shot_copy, narration=_clean_text(shot.get("narration")),
+            subtitle=f"{zh}||{en}", subtitle_zh=zh, subtitle_en=en,
+            emotion=_clean_text(shot.get("emotion")) or _emotion_for(req.video_style, i),
+            bgm_style=_clean_text(shot.get("bgm_style")), transition=transition_raw,
+            transition_duration_ms=TRANSITION_DURATION_MS[transition_code],
+            transition_note=_clean_text(shot.get("transition_note")),
+            camera_movement=_clean_text(shot.get("camera_movement")) or "固定", prompt=prompt,
+            search_query=_clean_text(shot.get("search_query")) or f"{req.scenic_spot or req.city} {visual[:60]}",
+            rag_source_ids=shot.get("rag_source_ids") or [],
+            continuity=continuity if isinstance(continuity, dict) else {},
         ))
-
-    logger.info(f"生成分镜 {len(storyboard)} 个镜头，完成！")
-
+        current_time += duration_seconds
+    logger.info("生成分镜 %s 个镜头，总长 %ss，完成", len(storyboard), current_time)
     return GenerateResponse(
-        schema_version="2.0",
-        title=title,
-        total_duration=req.duration,
-        total_duration_seconds=float(total_seconds),
-        target_audience=req.target_audience,
-        style=req.video_style,
-        city=req.city,
-        scenic_spot=req.scenic_spot or "",
-        copywriting="\n".join(copywriting_segments) if copywriting_segments else copywriting,
-        bgm_style=storyboard[0].bgm_style if storyboard else "",
-        storyboard=storyboard,
-        rag_sources=rag_sources,
+        title=title, total_duration=req.duration, total_duration_seconds=float(current_time),
+        target_audience=req.target_audience, style=req.video_style, city=req.city,
+        scenic_spot=req.scenic_spot or "", copywriting=copywriting.replace("/shot/", "\n"),
+        bgm_style=next((s.bgm_style for s in storyboard if s.bgm_style), ""),
+        storyboard=storyboard, rag_sources=rag_sources,
     )
-
-
-def generate_poster(req: PosterRequest) -> PosterResponse:
-    """海报文案生成"""
-    rag_service = get_rag_service()
-    rag_context = rag_service.search_for_generation(
-        city=req.city,
-        scenic_spot=req.scenic_spot or "",
-        theme=req.theme,
-        custom_materials=req.custom_materials or "",
-    )
-
-    prompt = f"""
-城市：{req.city}
-景区：{req.scenic_spot or '全景'}
-主题：{req.theme}
-海报风格：{req.style}
-自定义素材：{req.custom_materials or '无'}
-
-RAG参考素材：
-{rag_context}
-
-请基于以上信息创作海报文案（JSON格式）。
-"""
-    raw = _call_llm(POSTER_SYSTEM, prompt)
-    result = _parse_json(raw)
-    return PosterResponse(**result)

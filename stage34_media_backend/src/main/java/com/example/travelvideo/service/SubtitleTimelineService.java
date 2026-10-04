@@ -98,6 +98,33 @@ public class SubtitleTimelineService {
         return planCues(lines.primary(), lines.secondary(), spokenDurationSeconds);
     }
 
+    /** 片头片尾在成片上排版标题文字，避免依赖视频模型生成可读汉字。 */
+    public Path writeSceneAss(Path path, String text, double spokenSeconds,
+                             VideoOutputSettings output, String title, double sceneSeconds) throws IOException {
+        Path subtitle = writeAss(path, text, spokenSeconds, output);
+        if (title == null || title.isBlank()) return subtitle;
+        int margin = (int) Math.round(output.width() * 0.08);
+        double scale = Math.min(output.width(), output.height()) / 720.0;
+        String clean = title.replace('\\', '／').replace('{', '（').replace('}', '）')
+                .replace('\r', ' ').replace('\n', ' ').trim();
+        double units = clean.codePoints().mapToDouble(cp -> cp >= 0x2e80 ? 1.0 : 0.6).sum();
+        int size = (int) Math.max(8, Math.min(58 * scale, (output.width() - margin * 2) / Math.max(1, units)));
+        String content = subtitle == null
+                ? "[Script Info]\nScriptType: v4.00+\nPlayResX: " + output.width() + "\nPlayResY: " + output.height()
+                  + "\nWrapStyle: 2\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                : Files.readString(subtitle, StandardCharsets.UTF_8);
+        String style = "Style: TitleCard,Microsoft YaHei," + size
+                + ",&H00FFFFFF,&H00FFFFFF,&H00202020,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,5,"
+                + margin + "," + margin + ",0,1\n";
+        content = content.replace("[Events]", style + "\n[Events]")
+                + "Dialogue: 3,0:00:00.00," + formatAssTime(sceneSeconds)
+                + ",TitleCard,,0,0,0,,{\\fad(350,350)}" + clean + "\n";
+        Path target = path.toAbsolutePath().normalize();
+        Files.createDirectories(target.getParent());
+        Files.writeString(target, content, StandardCharsets.UTF_8);
+        return target;
+    }
+
     public List<SubtitleCue> planBilingualCues(
             String primaryText,
             String secondaryText,

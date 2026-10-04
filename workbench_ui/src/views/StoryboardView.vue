@@ -9,7 +9,8 @@ import StageProgress from '@/components/StageProgress.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import { emotions } from '@/utils/mock'
 import { checkShot, highestSeverity } from '@/utils/safety'
-import { fetchAssetCatalog, useAuthorizedAsset } from '@/api/modules'
+import { fetchAssetCatalog, useLibraryAsset, useStoryboardAsset, selectCandidateImage } from '@/api/modules'
+import ImageOriginTag from '@/components/ImageOriginTag.vue'
 import { mapAsset } from '@/stores/assets'
 import type { AssetItem, StoryboardShot } from '@/types'
 import { outputLabel, outputStyle } from '@/utils/videoOutput'
@@ -18,13 +19,16 @@ const route = useRoute()
 const router = useRouter()
 const taskStore = useTaskStore()
 
-const editableTasks = computed(() => taskStore.tasks.filter((t) => t.status === 'completed'))
+const editableTasks = computed(() => taskStore.tasks.filter((t) => t.shots.length || t.status === 'completed'))
 const selectedId = ref<string>((route.params.id as string) || editableTasks.value[0]?.id || '')
 const task = computed(() => taskStore.findTask(selectedId.value) ?? editableTasks.value[0] ?? null)
 const editing = ref<StoryboardShot[]>([])
 const originalShots = ref<StoryboardShot[]>([])
 const selectedSeq = ref(1)
-const canEdit = computed(() => task.value?.status === 'completed')
+const rebuildingPlan = ref(false)
+const generatingScene = ref(false)
+const canEdit = computed(() => Boolean(task.value?.shots.length)
+  && !['running', 'pending'].includes(task.value?.status || '') && !rebuildingPlan.value)
 
 const selectedShot = computed(() => editing.value.find((s) => s.seq === selectedSeq.value) ?? editing.value[0] ?? null)
 const selectedFindings = computed(() => (selectedShot.value ? checkShot(selectedShot.value) : []))
@@ -33,15 +37,23 @@ const saving = ref(false)
 const imagePickerOpen = ref(false)
 const libraryImages = ref<AssetItem[]>([])
 const libraryPage = ref(1)
+const libraryOrigin = ref<'' | 'REAL' | 'AI'>('')
+const libraryLicense = ref<'' | 'UNREVIEWED' | 'REVIEWED' | 'BLOCKED'>('')
 const libraryTotal = ref(0)
 const libraryLoading = ref(false)
+let libraryRequestNumber = 0
 const replacingImage = ref(false)
+const actionsBusy = computed(() => !canEdit.value || saving.value || replacingImage.value || generatingScene.value)
+const canGenerateScene = computed(() => task.value?.params.videoProvider !== 'local')
 const hasUnsavedChanges = computed(() => editing.value.length !== originalShots.value.length
   || editing.value.some((shot) => {
     const original = originalShots.value.find((item) => item.id === shot.id)
     return !original || shot.visual !== original.visual || shot.script !== original.script
       || shot.voiceover !== original.voiceover || shot.emotion !== original.emotion
       || shot.duration !== original.duration || shot.music !== original.music
+      || shot.cameraMovement !== original.cameraMovement
+      || shot.shotType !== original.shotType || shot.generationPrompt !== original.generationPrompt
+      || shot.subtitle !== original.subtitle
   }))
 
 const previewMode = ref<'image' | 'video'>('image')
@@ -55,10 +67,50 @@ const selectedShotHasChanges = computed(() => {
     || shot.voiceover !== original.voiceover || shot.emotion !== original.emotion
     || shot.duration !== original.duration || shot.music !== original.music
     || shot.cameraMovement !== original.cameraMovement
+      || shot.shotType !== original.shotType || shot.generationPrompt !== original.generationPrompt
+      || shot.subtitle !== original.subtitle
 })
 const videoMissingMessage = computed(() => task.value?.params.videoProvider === 'local'
   ? '当前项目使用图片合成，暂无单镜头视频，可查看图片预览和最终成片。'
-  : '当前镜头视频尚未生成或待更新，请点击“按修改重新生成并成片”。')
+  : '当前镜头视频尚未生成或待更新，请点击“重新生成当前分镜视频”。')
+
+const planTimes = computed(() => {
+  let elapsed = 0
+  return new Map(editing.value.map(shot => {
+    const start = elapsed
+    elapsed += Math.max(1, Math.round(shot.duration || 0))
+    const time = (seconds: number) => `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`
+    return [shot.id, `${time(start)}–${time(elapsed)}`]
+  }))
+})
+const subtitleZh = computed({
+  get: () => (selectedShot.value?.subtitle || '').split('||')[0] || '',
+  set: (value: string) => { if (selectedShot.value) selectedShot.value.subtitle = `${value}||${subtitleEn.value}` }
+})
+const subtitleEn = computed({
+  get: () => (selectedShot.value?.subtitle || '').split('||')[1] || '',
+  set: (value: string) => { if (selectedShot.value) selectedShot.value.subtitle = `${subtitleZh.value}||${value}` }
+})
+async function chooseCandidate(index: number) {
+  if (!task.value || !selectedShot.value || actionsBusy.value) return
+  const taskId = task.value.id
+  const shotId = selectedShot.value.id
+  if (hasUnsavedChanges.value && !(await save())) return
+  replacingImage.value = true
+  try {
+    await selectCandidateImage(shotId, index)
+    if (await taskStore.ensureDetail(taskId)) ElMessage.success('候选图片已选用，可重新生成当前镜头视频')
+    else ElMessage.warning('图片已选用，请刷新页面查看')
+  } catch (error: any) { ElMessage.error(error?.response?.data?.message || error?.message || '候选图片选用失败') }
+  finally { replacingImage.value = false }
+}
+function exportStoryboard() {
+  if (!task.value) return
+  const document = {title: task.value.title, params: task.value.params, storyboard: editing.value, rag_sources: task.value.ragSources || []}
+  const url = URL.createObjectURL(new Blob([JSON.stringify(document, null, 2)], {type: 'application/json;charset=utf-8'}))
+  const link = window.document.createElement('a'); link.href = url; link.download = `${task.value.title}-分镜.json`; link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 function syncEditing() {
   const current = task.value
@@ -69,7 +121,7 @@ function syncEditing() {
   }
 }
 
-watch(task, syncEditing, { immediate: true })
+watch(() => [task.value?.id, task.value?.shots], syncEditing, { immediate: true })
 watch(
   () => route.params.id,
   (value) => {
@@ -129,39 +181,75 @@ async function save(): Promise<boolean> {
 
 function syncScriptToVoiceover() {
   if (!selectedShot.value) return
+  if (task.value?.params.voiceLanguage === 'en') {
+    const english = selectedShot.value.subtitle?.split('||')[1]?.trim()
+    if (!english) {
+      ElMessage.warning('当前分镜没有英文字幕，请直接填写英文配音台词')
+      return
+    }
+    selectedShot.value.voiceover = english
+    return
+  }
   selectedShot.value.voiceover = selectedShot.value.script
 }
 
-async function regenerateAllStoryboards() {
-  if (!task.value) return
+async function rebuildStoryboardPlan() {
+  if (!task.value || actionsBusy.value) return
+  const taskId = task.value.id
   try {
-    await ElMessageBox.confirm('将重新调用阶段二生成整套分镜，并覆盖当前手工修改。是否继续？', '重新生成全部分镜', {
-      type: 'warning'
+    await ElMessageBox.confirm('将重做整套分镜方案，覆盖所有镜头的文案、手动选图和原分镜记录。已生成的成片会保留，但需要重新生成镜头视频。确定继续？', '重做整套分镜方案', {
+      type: 'warning', confirmButtonText: '确认重做', cancelButtonText: '取消'
     })
   } catch {
     return
   }
+  rebuildingPlan.value = true
   try {
-    const next = await taskStore.regenerateShot(task.value.id, selectedShot.value?.id ?? '')
+    const next = await taskStore.rebuildStoryboardPlan(taskId)
     if (!next) return
     syncEditing()
-    ElMessage.success('整套分镜已重新生成')
+    ElMessage.success('整套分镜方案已重做，请检查后更新成片')
   } catch (error: any) {
-    ElMessage.error(error?.message || '阶段二分镜生成失败')
+    ElMessage.error(error?.response?.data?.message || error?.message || '分镜方案重做失败')
+  } finally {
+    rebuildingPlan.value = false
+  }
+}
+
+async function regenerateCurrentScene() {
+  if (!task.value || !selectedShot.value || actionsBusy.value || !canGenerateScene.value) return
+  const taskId = task.value.id
+  const shotId = selectedShot.value.id
+  if (hasUnsavedChanges.value && !(await save())) return
+  generatingScene.value = true
+  try {
+    const { ok, refreshed } = await taskStore.regenerateSceneVideo(taskId, shotId)
+    if (ok) {
+      if (refreshed) {
+        if (task.value?.id === taskId && selectedShot.value?.id === shotId) previewMode.value = 'video'
+        ElMessage.success('当前分镜视频已更新，点击“更新成片”完成拼接')
+      } else {
+        ElMessage.warning('当前分镜视频已生成，预览刷新失败，请刷新页面后更新成片')
+      }
+    } else {
+      ElMessage.error(taskStore.findTask(taskId)?.error || '当前分镜视频生成失败')
+    }
+  } finally {
+    generatingScene.value = false
   }
 }
 
 async function renderVideo() {
-  if (!task.value) return
+  if (!task.value || actionsBusy.value) return
   if (hasUnsavedChanges.value && !(await save())) return
   taskStore.renderVideoForTask(task.value.id)
-  ElMessage.success('已提交按修改重新生成并成片任务')
+  ElMessage.info('正在更新成片，将复用未变更的镜头视频')
 }
 
 async function composeOnly() {
-  if (!task.value) return
+  if (!task.value || actionsBusy.value) return
   if (hasUnsavedChanges.value) {
-    ElMessage.warning('请先保存分镜；内容变化后应选择按修改重新生成并成片')
+    ElMessage.warning('请先保存分镜；内容变化后应选择“更新成片”')
     return
   }
   const ok = await taskStore.composeVideoForTask(task.value.id)
@@ -179,44 +267,68 @@ function onPreviewMediaPlay(event: Event) {
   })
 }
 
-async function loadAuthorizedImages() {
+function imageReviewLabel(asset: AssetItem) {
+  if (asset.license === 'blocked') return { text: '受限', type: 'danger' as const }
+  if (asset.reviewed) return { text: '已审核', type: 'success' as const }
+  return { text: '未审核', type: 'warning' as const }
+}
+
+function canChooseImage(asset: AssetItem) {
+  return asset.available !== false && asset.license !== 'blocked'
+    && (/^\d+$/.test(asset.id) || (asset.id.startsWith('rag:') && asset.url?.startsWith('/rag-assets/')))
+}
+
+async function loadLibraryImages() {
+  const request = ++libraryRequestNumber
   libraryLoading.value = true
   try {
-    const catalog = await fetchAssetCatalog({ page: libraryPage.value - 1, size: 24, type: 'image', license: 'REVIEWED' })
+    const catalog = await fetchAssetCatalog({ page: libraryPage.value - 1, size: 24, type: 'image', license: libraryLicense.value, origin: libraryOrigin.value })
+    if (request !== libraryRequestNumber) return
     libraryImages.value = catalog.items.map(mapAsset)
     libraryTotal.value = catalog.total
   } catch {
+    if (request !== libraryRequestNumber) return
     libraryImages.value = []
     libraryTotal.value = 0
-    ElMessage.error('已审核图片加载失败')
+    ElMessage.error('素材库图片加载失败')
   } finally {
-    libraryLoading.value = false
+    if (request === libraryRequestNumber) libraryLoading.value = false
   }
 }
 
 async function openAssetPicker() {
+  if (actionsBusy.value) return
   if (hasUnsavedChanges.value && !(await save())) return
   imagePickerOpen.value = true
-  libraryPage.value = 1
-  await loadAuthorizedImages()
+  if (libraryPage.value !== 1) libraryPage.value = 1
+  else await loadLibraryImages()
 }
 
-async function chooseAuthorizedImage(asset: AssetItem) {
-  if (!selectedShot.value || !task.value || asset.sourceType !== 'upload' || !asset.available) return
+async function chooseLibraryImage(asset: AssetItem) {
+  if (!selectedShot.value || !task.value || !canEdit.value || replacingImage.value || !canChooseImage(asset)) return
+  const storyboardId = selectedShot.value.id
+  const taskId = task.value.id
   replacingImage.value = true
   try {
-    await useAuthorizedAsset(selectedShot.value.id, asset.id)
-    await taskStore.ensureDetail(task.value.id)
+    if (asset.id.startsWith('rag:')) await useLibraryAsset(storyboardId, asset.url!)
+    else await useStoryboardAsset(storyboardId, asset.id)
+    const refreshed = await taskStore.ensureDetail(taskId)
     imagePickerOpen.value = false
-    ElMessage.success('已替换为审核通过的图片；请重新生成成片')
-  } catch {
-    ElMessage.error('图片替换失败，请确认授权状态与素材文件')
+    previewMode.value = 'image'
+    if (refreshed) ElMessage.success(`图片已替换并保存（${imageReviewLabel(asset).text}）；可生成当前分镜视频或直接更新成片`)
+    else ElMessage.warning('图片已替换并保存，预览刷新失败，请刷新页面查看')
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.message || '图片替换失败，请检查素材文件或重启后端后重试')
   } finally {
     replacingImage.value = false
   }
 }
 
-watch(libraryPage, () => { if (imagePickerOpen.value) void loadAuthorizedImages() })
+watch(libraryPage, () => { if (imagePickerOpen.value) void loadLibraryImages() })
+watch([libraryOrigin, libraryLicense], () => {
+  if (libraryPage.value !== 1) libraryPage.value = 1
+  else if (imagePickerOpen.value) void loadLibraryImages()
+})
 
 onBeforeUnmount(pausePreviewMedia)
 </script>
@@ -243,22 +355,32 @@ onBeforeUnmount(pausePreviewMedia)
                 <span class="project-option-title">{{ item.title }}</span>
               </el-option>
             </el-select>
+            <el-button @click="exportStoryboard">导出分镜 JSON</el-button>
             <StatusTag :status="task.status" />
             <el-tag v-if="task.renderOutdated" type="warning" effect="light">旧成片待更新</el-tag>
-            <template v-if="task.status === 'completed'">
-              <el-button type="primary" :icon="Film" @click="renderVideo">按修改重新生成并成片</el-button>
-              <el-button :icon="Film" @click="composeOnly">仅重新合成</el-button>
-            </template>
+            <el-button type="primary" :icon="Film" :disabled="actionsBusy" @click="renderVideo">更新成片</el-button>
+            <el-button :icon="Film" :disabled="actionsBusy" @click="composeOnly">仅重新合成</el-button>
+            <el-dropdown :disabled="actionsBusy" @command="rebuildStoryboardPlan">
+              <el-button :disabled="actionsBusy" :loading="rebuildingPlan">更多操作</el-button>
+              <template #dropdown>
+                <el-dropdown-menu><el-dropdown-item command="rebuild" class="rebuild-plan-action">重做整套分镜方案</el-dropdown-item></el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
         </div>
-        <StageProgress :stage="task.stage" :status="task.status" :progress="task.progress" />
+        <div v-if="task.jobType === 'WORKBENCH_SCENE_MEDIA'" class="scene-progress">
+          <p>{{ task.stageLabel }}</p>
+          <el-progress :percentage="task.progress" :status="task.error || task.status === 'failed' ? 'exception' : task.status === 'completed' ? 'success' : undefined" />
+        </div>
+        <StageProgress v-else :stage="task.stage" :status="task.status" :progress="task.progress" />
+        <p class="sub">生成当前分镜只更新所选镜头；更新成片会复用其他有效片段，并生成缺失或已修改的镜头视频。</p>
       </section>
 
       <section v-if="task.shots.length" class="band">
         <div class="band-title">
           <div>
             <h2>分镜在线预览</h2>
-            <p class="sub">共 {{ task.shots.length }} 个镜头 · 点击镜头进入编辑</p>
+            <p class="sub">共 {{ task.shots.length }} 个镜头 · 点击镜头进入编辑，时间码为分镜计划</p>
           </div>
         </div>
         <div class="timeline">
@@ -274,7 +396,8 @@ onBeforeUnmount(pausePreviewMedia)
             <img v-if="shot.imageUrl" :src="shot.imageUrl" class="timeline-img" alt="" />
             <SceneThumb v-else :scene-key="shot.sceneKey" class="timeline-thumb" />
             <div class="timeline-meta">
-              <span>{{ shot.emotion }} · {{ shot.duration }}s</span>
+              <span>{{ shot.shotType || '正片' }} · {{ shot.duration }}s</span>
+              <span>{{ planTimes.get(shot.id) || `${shot.startTime}–${shot.endTime}` }}</span>
               <strong v-if="shot.videoUrl">视频已生成</strong>
               <strong v-else-if="shot.imageUrl">图片就绪</strong>
             </div>
@@ -282,33 +405,52 @@ onBeforeUnmount(pausePreviewMedia)
         </div>
       </section>
 
+      <section v-if="selectedShot?.candidateImages?.length" class="band">
+        <div class="band-title"><div><h2>当前镜头候选配图</h2><p class="sub">上传的参考图片优先展示，其他图片按相似度排列；点击选用后将保存到当前项目。</p></div></div>
+        <div class="candidate-grid">
+          <article v-for="(image, index) in selectedShot.candidateImages" :key="index" class="candidate-card">
+            <el-image :src="image.image_url" :preview-src-list="[image.image_url]" fit="contain" preview-teleported />
+            <p>{{ image.source === 'user' ? '用户上传' : `Pexels · ${Math.round((image.score || 0) * 100)}%` }} · {{ image.alt || image.query }}</p>
+            <p v-if="image.photographer">摄影：{{ image.photographer }} <a v-if="image.url" :href="image.url" target="_blank" rel="noopener noreferrer">原图页面</a></p>
+            <el-button size="small" :disabled="actionsBusy" :loading="replacingImage" @click="chooseCandidate(index)">选用图片</el-button>
+          </article>
+        </div>
+      </section>
+      <section v-if="task.ragSources?.length" class="band">
+        <el-collapse><el-collapse-item title="生成参考资料"><article v-for="(source, index) in task.ragSources" :key="index" class="rag-source"><strong>{{ source.material_name }}</strong><el-tag size="small">{{ source.scene_type }}</el-tag><p>{{ source.snippet }}</p></article></el-collapse-item></el-collapse>
+      </section>
+
       <section class="band">
         <div class="band-title">
           <div>
             <h2>镜头编辑</h2>
             <p class="sub">{{ outputLabel(task?.params) }}</p>
-            <p class="sub">文案影响画面选材，配音台词决定声音和字幕；按修改重新生成会先保存编辑。</p>
+            <p class="sub">画面描述、英文提示词和已选图片用于生成镜头视频；中英文字幕可独立编辑，修改配音后请同步检查字幕。生成前会自动保存编辑。</p>
           </div>
-          <el-button type="primary" :icon="Check" :disabled="!canEdit || saving" :loading="saving" @click="save">保存分镜</el-button>
+          <el-button type="primary" :icon="Check" :disabled="actionsBusy" :loading="saving" @click="save">保存分镜</el-button>
         </div>
-        <div v-if="!canEdit" class="empty-tip">任务尚未完成，镜头生成后即可编辑</div>
+        <div v-if="!canEdit" class="empty-tip">{{ rebuildingPlan ? '正在重做整套分镜方案，请等待完成' : '任务正在处理，请等待完成后编辑' }}</div>
         <div v-else-if="selectedShot" class="editor-grid">
           <div class="shot-fields">
+            <div class="field-row"><label>镜头类型 · {{ planTimes.get(selectedShot.id) }}</label><el-select v-model="selectedShot.shotType" class="full-select"><el-option v-for="role in ['片头', '正片', '片尾']" :key="role" :label="role" :value="role" /></el-select></div>
+            <div class="field-row"><label>英文视频生成提示词</label><el-input v-model="selectedShot.generationPrompt" type="textarea" :rows="3" placeholder="描述画面主体、构图、风格、运镜和光线" /></div>
             <div class="field-row">
               <label>画面描述</label>
               <el-input v-model="selectedShot.visual" type="textarea" :rows="3" resize="none" />
             </div>
             <div class="field-row">
-              <label>文案</label>
+              <label>{{ selectedShot.shotType === '片头' || selectedShot.shotType === '片尾' ? '文案与标题卡文字' : '文案' }}</label>
               <el-input v-model="selectedShot.script" type="textarea" :rows="2" resize="none" />
             </div>
             <div class="field-row">
               <div class="field-label">
-                <label>配音台词</label>
-                <el-button link type="primary" size="small" @click="syncScriptToVoiceover">使用文案作为台词</el-button>
+                <label>配音台词（{{ task?.params.voiceLanguage === 'en' ? '英文' : '中文' }}）</label>
+                <el-button link type="primary" size="small" @click="syncScriptToVoiceover">{{ task?.params.voiceLanguage === 'en' ? '使用英文字幕作为台词' : '使用文案作为台词' }}</el-button>
               </div>
               <el-input v-model="selectedShot.voiceover" type="textarea" :rows="2" resize="none" />
             </div>
+            <div class="field-row"><label>中文字幕</label><el-input v-model="subtitleZh" type="textarea" :rows="2" /></div>
+            <div class="field-row"><label>英文字幕</label><el-input v-model="subtitleEn" type="textarea" :rows="2" /></div>
             <div class="field-row">
               <label>情绪</label>
               <el-select v-model="selectedShot.emotion" class="full-select">
@@ -323,7 +465,7 @@ onBeforeUnmount(pausePreviewMedia)
             </div>
             <div class="field-row">
               <label>镜头时长（秒）</label>
-              <el-input-number v-model="selectedShot.duration" :min="3" :max="20" class="full-select" />
+              <el-input-number v-model="selectedShot.duration" :min="2" :max="180" class="full-select" />
             </div>
             <div class="field-row">
               <label>镜头运动</label>
@@ -353,7 +495,7 @@ onBeforeUnmount(pausePreviewMedia)
                 </el-image>
                 <div v-else class="preview-empty">当前镜头暂无已保存图片，可从素材库选用图片或重新生成。</div>
               </div>
-              <p v-if="selectedShot.imageUrl" class="preview-note">点击图片可放大查看。{{ selectedShot.imageUserSelected ? '手动选图已保存，修改文案后会继续保留。' : '当前显示已保存的镜头图片。' }}</p>
+              <p v-if="selectedShot.imageUrl" class="preview-note"><ImageOriginTag :origin="selectedShot.imageOrigin" /> 点击图片可放大查看。{{ selectedShot.imageUserSelected ? '手动选图已保存，修改文案后会继续保留。' : '当前显示已保存的镜头图片。' }}</p>
             </template>
             <template v-else>
               <div class="preview-screen">
@@ -384,24 +526,40 @@ onBeforeUnmount(pausePreviewMedia)
               <div class="muted">此处没有逐镜验证结果。请在合规中心上传当前图片检测水印，并核验素材来源。</div>
             </div>
             <div class="shot-actions">
-              <el-button size="small" :disabled="!canEdit || replacingImage" @click="openAssetPicker">从素材库更换图片</el-button>
-              <el-button size="small" type="primary" plain :icon="Refresh" @click="regenerateAllStoryboards">重新生成整套分镜</el-button>
+              <el-button size="small" :disabled="actionsBusy" @click="openAssetPicker">从素材库更换图片</el-button>
+              <el-button size="small" type="primary" plain :icon="Refresh" :loading="generatingScene"
+                :disabled="actionsBusy || !canGenerateScene" @click="regenerateCurrentScene">重新生成当前分镜视频</el-button>
             </div>
+            <p v-if="!canGenerateScene" class="preview-note">当前项目使用图片合成，可直接点击“更新成片”。</p>
           </div>
         </div>
       </section>
-      <el-dialog v-model="imagePickerOpen" title="选择已审核上传图片" width="720px">
-        <p class="muted">只有在素材库完成凭证审核的上传图片可用于替换。内置 RAG 图片需另行核验来源。</p>
-        <div v-loading="libraryLoading" class="reviewed-image-grid">
-          <div v-for="asset in libraryImages" :key="asset.id" class="reviewed-image-card">
-            <img v-if="asset.url" :src="asset.url" :alt="asset.name" />
-            <strong>{{ asset.name }}</strong>
+      <el-dialog v-model="imagePickerOpen" title="从素材库选择图片" width="720px">
+        <p class="muted">可选用上传、AI 生成和内置素材库图片；选用后自动保存。未审核图片也可选用，审核状态保持原值。</p>
+        <div class="library-filters">
+          <el-radio-group v-model="libraryOrigin" aria-label="图片分区"><el-radio-button value="">全部图片</el-radio-button><el-radio-button value="REAL">实拍图片</el-radio-button><el-radio-button value="AI">AI 图片</el-radio-button></el-radio-group>
+          <el-select v-model="libraryLicense" aria-label="图片审核状态" class="library-review-filter">
+            <el-option label="全部审核状态" value="" />
+            <el-option label="未审核" value="UNREVIEWED" />
+            <el-option label="已审核" value="REVIEWED" />
+            <el-option label="受限" value="BLOCKED" />
+          </el-select>
+        </div>
+        <div v-loading="libraryLoading" class="library-image-grid">
+          <div v-for="asset in libraryImages" :key="asset.id" class="library-image-card">
+            <el-image v-if="asset.url" :src="asset.url" :alt="asset.name" fit="cover" class="library-image"
+              :preview-src-list="[asset.url]" preview-teleported lazy />
+            <strong :title="asset.name">{{ asset.name }}</strong>
+            <div class="library-image-tags">
+              <ImageOriginTag :origin="asset.imageOrigin" />
+              <el-tag :type="imageReviewLabel(asset).type" size="small">{{ imageReviewLabel(asset).text }}</el-tag>
+            </div>
             <span class="muted">{{ asset.licenseMeta.source }}</span>
-            <el-button size="small" type="primary" :disabled="replacingImage || !asset.available || asset.sourceType !== 'upload'"
-              @click="chooseAuthorizedImage(asset)">选用</el-button>
+            <el-button size="small" type="primary" :disabled="replacingImage || !canChooseImage(asset)"
+              @click="chooseLibraryImage(asset)">{{ asset.license === 'blocked' ? '受限，不可选用' : asset.available === false ? '文件不可用' : '选用图片' }}</el-button>
           </div>
         </div>
-        <p v-if="!libraryLoading && !libraryImages.length" class="muted">暂无已审核图片，请先到素材库上传并在合规中心审核。</p>
+        <p v-if="!libraryLoading && !libraryImages.length" class="muted">暂无符合条件的图片，可调整筛选条件或到素材库上传。</p>
         <el-pagination v-if="libraryTotal > 24" v-model:current-page="libraryPage" :page-size="24"
           :total="libraryTotal" layout="total, prev, pager, next" />
       </el-dialog>
@@ -410,10 +568,21 @@ onBeforeUnmount(pausePreviewMedia)
 </template>
 
 <style scoped>
-.reviewed-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-.reviewed-image-card { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
-.reviewed-image-card img { width: 100%; height: 100px; object-fit: cover; }
-.reviewed-image-card strong, .reviewed-image-card span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.candidate-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 16px; }
+.candidate-card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.candidate-card .el-image { width: 100%; height: 130px; }
+.candidate-card p { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.rag-source { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.rag-source .el-tag { margin-left: 12px; }
+.rag-source p { line-height: 1.7; }
+
+.library-filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.library-review-filter { width: 150px; }
+.library-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; max-height: 52vh; overflow-y: auto; margin-bottom: 16px; }
+.library-image-card { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.library-image { width: 100%; height: 100px; border-radius: 4px; }
+.library-image-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.library-image-card strong, .library-image-card > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-select {
   width: 340px;
   max-width: 100%;
@@ -421,6 +590,7 @@ onBeforeUnmount(pausePreviewMedia)
 
 .band-title { flex-wrap: wrap; gap: 14px; }
 .toolbar { min-width: 0; }
+.scene-progress p { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
 
 .timeline {
   display: flex;
@@ -688,6 +858,7 @@ onBeforeUnmount(pausePreviewMedia)
 </style>
 
 <style>
+.rebuild-plan-action { color: var(--el-color-danger); }
 .project-picker-popup .el-select-dropdown__item {
   height: auto;
   min-height: 36px;

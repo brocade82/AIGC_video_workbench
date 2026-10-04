@@ -7,6 +7,9 @@ import com.example.travelvideo.repository.AssetUsageRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,6 +42,70 @@ class AssetCatalogServiceTest {
             files = walk.sorted(Comparator.reverseOrder()).toList();
         }
         for (Path file : files) Files.deleteIfExists(file);
+    }
+
+    @Test
+    void unreviewedFilterIncludesRagPendingAndLegacyButExcludesReviewedAndBlocked() throws Exception {
+        Path rag = Files.createDirectories(root.resolve("rag"));
+        Files.writeString(rag.resolve("local.png"), "rag");
+        Asset pending = imageAsset(1L, "PENDING");
+        Asset legacy = imageAsset(2L, "AUTHORIZED");
+        legacy.setProof("LIC-BE-old");
+        Asset reviewed = imageAsset(3L, "AUTHORIZED");
+        reviewed.setProof("reviewed-proof-3");
+        Asset blocked = imageAsset(4L, "BLOCKED");
+        AssetRepository assets = mock(AssetRepository.class);
+        AssetUsageRepository usage = mock(AssetUsageRepository.class);
+        when(assets.findAll()).thenReturn(List.of(pending, legacy, reviewed, blocked));
+        when(usage.findAll()).thenReturn(List.of());
+        AssetCatalogService service = new AssetCatalogService(assets, usage, new RagAssetLibraryService(rag.toString()));
+
+        assertEquals(5, service.catalog(0, 24, "image", "", false).get("total"));
+        assertEquals(3, service.catalog(0, 24, "image", "UNREVIEWED", false).get("total"));
+        assertEquals(1, service.catalog(0, 24, "image", "REVIEWED", false).get("total"));
+        assertEquals(1, service.catalog(0, 24, "image", "BLOCKED", false).get("total"));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"PENDING", "AUTHORIZED"})
+    void selectingUnreviewedImageDoesNotGrantAuthorization(String status) throws Exception {
+        Asset asset = imageAsset(7L, status);
+        asset.setFilePath(Files.writeString(root.resolve("upload.png"), "image").toString());
+        AssetRepository assets = mock(AssetRepository.class);
+        when(assets.findById(7L)).thenReturn(Optional.of(asset));
+        AssetCatalogService service = new AssetCatalogService(assets, mock(AssetUsageRepository.class),
+                new RagAssetLibraryService(root.resolve("rag").toString()));
+
+        assertEquals(asset, service.requireSelectableImage(7L));
+        assertEquals(status, asset.getLicenseStatus());
+        assertEquals(null, asset.getProof());
+    }
+
+    @Test
+    void selectableImagesRejectBlockedMissingAndNonImages() throws Exception {
+        Asset asset = imageAsset(7L, "BLOCKED");
+        asset.setFilePath(Files.writeString(root.resolve("upload.png"), "image").toString());
+        AssetRepository assets = mock(AssetRepository.class);
+        when(assets.findById(7L)).thenReturn(Optional.of(asset));
+        AssetCatalogService service = new AssetCatalogService(assets, mock(AssetUsageRepository.class),
+                new RagAssetLibraryService(root.resolve("rag").toString()));
+
+        assertThrows(IllegalArgumentException.class, () -> service.requireSelectableImage(7L));
+        asset.setLicenseStatus("PENDING");
+        asset.setType("video");
+        assertThrows(IllegalArgumentException.class, () -> service.requireSelectableImage(7L));
+        asset.setType("image");
+        asset.setFilePath(root.resolve("missing.png").toString());
+        assertThrows(IllegalArgumentException.class, () -> service.requireSelectableImage(7L));
+        assertThrows(IllegalArgumentException.class, () -> service.requireSelectableImage(null));
+    }
+
+    private Asset imageAsset(Long id, String status) {
+        Asset asset = new Asset();
+        asset.setId(id); asset.setName("image-" + id + ".png"); asset.setType("image");
+        asset.setLicenseStatus(status);
+        return asset;
     }
 
     @Test

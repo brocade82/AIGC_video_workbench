@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -39,14 +40,29 @@ import static org.mockito.Mockito.when;
 class WorkbenchProjectServiceTest {
 
     @Test
-    void oldHeritageProjectCanRemainStoredButCannotGenerateNewStoryboard() {
+    void activeMediaJobBlocksEditsAndWholeStoryboardRebuild() {
+        when(jobRepository.existsByProjectIdAndStatusIn(7L, List.of("QUEUED", "PENDING", "RUNNING")))
+                .thenReturn(true);
+        WorkbenchProjectService service = projectService();
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.saveShots(7L, List.of(Map.of("copywriting", "西湖"))));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.regenerateStoryboard(7L));
+        verify(projectRepository, never()).findById(any());
+        verify(storyboardRepository, never()).save(any());
+    }
+
+    @Test
+    void heritageThemeReachesNewStage2RatherThanRetirementBan() {
         Project project = new Project();
         project.setId(7L);
         project.setTheme("非遗文化");
+        project.setCity("金华");
         when(projectRepository.findById(7L)).thenReturn(Optional.of(project));
 
-        assertThrows(IllegalArgumentException.class, () -> projectService().regenerateStoryboard(7L));
-        verify(wenlvAIProvider, never()).generateFullStoryboard(
+        // 未设置阶段二响应的模拟客户端会报错，但应已调用生成接口。
+        assertThrows(RuntimeException.class, () -> projectService().regenerateStoryboard(7L));
+        verify(wenlvAIProvider).generateFullStoryboard(
                 anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
     }
 
@@ -80,8 +96,9 @@ class WorkbenchProjectServiceTest {
     @Mock WorkbenchMediaOptionsService mediaOptionsService;
     @Mock AssetCatalogService assetCatalogService;
 
-    @Test
-    void mapsStage2V2ShotsAndCandidateImageIntoWorkbench() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"15s,zh", "45s,en", "75s,zh"})
+    void mapsStage2V2ShotsAndCandidateImageIntoWorkbench(String duration, String voiceLanguage) throws Exception {
         Path imageRoot = Path.of("../stage2_text_engine/zj_wenlv_rag/assets/img")
                 .toAbsolutePath().normalize();
         Path candidateImage;
@@ -101,7 +118,8 @@ class WorkbenchProjectServiceTest {
         project.setTheme("自然风光");
         project.setTargetAudience("年轻人");
         project.setVideoStyle("唯美抒情");
-        project.setDuration("15s");
+        project.setDuration(duration);
+        project.setVoiceLanguage(voiceLanguage);
 
         GenerateResponseDto response = new GenerateResponseDto();
         response.setTitle("西湖晨雾");
@@ -131,7 +149,10 @@ class WorkbenchProjectServiceTest {
         assertEquals("晨雾初起。||Mist rises.", saved.get(0).getSubtitle());
         assertEquals("轻柔", saved.get(0).getEmotion());
         assertEquals("古筝与轻柔弦乐", saved.get(0).getBgmStyle());
-        assertEquals(8, saved.get(0).getDuration());
+        assertEquals("15s".equals(duration) ? 8 : "45s".equals(duration) ? 23 : 38,
+                saved.get(0).getDuration());
+        assertEquals(VideoDurationSettings.seconds(duration), saved.stream().mapToInt(Storyboard::getDuration).sum());
+        assertEquals("en".equals(voiceLanguage) ? "Mist rises." : "晨雾初起。", saved.get(0).getNarration());
         assertEquals(candidateImage.toString(), saved.get(0).getImagePath());
         assertTrue(String.valueOf(ragAssets.toPublicUrl(candidateImage.toString()).get("url"))
                 .startsWith("/rag-assets/pexels/"));

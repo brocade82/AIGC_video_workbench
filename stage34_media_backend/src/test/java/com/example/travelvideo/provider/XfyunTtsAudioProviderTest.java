@@ -20,6 +20,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class XfyunTtsAudioProviderTest {
 
     @Test
+    void englishRequiresItsConfiguredVoiceAndPreservesChineseDefault() {
+        var config = new XfyunTtsConfigProperties();
+        var provider = new XfyunTtsAudioProvider(config);
+        assertEquals("xiaoyan", provider.businessParameters("zh").get("vcn"));
+        assertThrows(IllegalStateException.class, () -> provider.businessParameters("en"));
+        config.setEnglishVoice("authorized-english-fixture");
+        assertEquals("authorized-english-fixture", provider.businessParameters("en").get("vcn"));
+        assertEquals("2", provider.businessParameters("en").get("reg"));
+    }
+
+    @Test
     void signedUrlUsesBackendCredentialsAndWebSocketPath() throws Exception {
         XfyunTtsConfigProperties config = new XfyunTtsConfigProperties();
         config.setAppId("test-app");

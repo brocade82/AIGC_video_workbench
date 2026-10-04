@@ -3,6 +3,7 @@ import { onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { fetchComplianceRecords, fetchComplianceSummary, embedBackendWatermark, verifyBackendWatermark, checkTextSafety, checkVisualSafety, updateAssetLicense } from '@/api/modules'
 import { useAssetStore } from '@/stores/assets'
+import ImageOriginTag from '@/components/ImageOriginTag.vue'
 import type { AssetItem, SafetyFinding } from '@/types'
 
 type RecordRow = { id: number; recordType: string; projectId?: number; payload?: string; digest?: string; detail?: string; operator?: string; createdAt?: string }
@@ -189,10 +190,10 @@ watch(safetyText, () => { checked.value = false; safetyFindings.value = [] })
       <el-table :data="assetStore.assets" v-loading="assetStore.loading">
         <el-table-column prop="name" label="素材" min-width="180" />
         <el-table-column prop="licenseMeta.source" label="来源" min-width="180" />
-        <el-table-column prop="sourceType" label="类型" width="100" />
+        <el-table-column label="图片性质" width="115"><template #default="{ row }"><ImageOriginTag v-if="row.type === 'image'" :origin="row.imageOrigin" /><span v-else>{{ row.type }}</span></template></el-table-column>
         <el-table-column label="操作" width="190">
           <template #default="{ row }">
-            <template v-if="row.sourceType === 'upload'">
+            <template v-if="/^\d+$/.test(row.id)">
               <el-button link type="primary" @click="openReview(row, 'AUTHORIZED')">凭证审核</el-button>
               <el-button v-if="row.license !== 'blocked'" link type="warning" @click="openReview(row, 'BLOCKED')">标记受限</el-button>
             </template>

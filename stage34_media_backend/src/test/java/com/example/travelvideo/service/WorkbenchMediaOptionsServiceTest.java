@@ -17,6 +17,37 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class WorkbenchMediaOptionsServiceTest {
 
     @Test
+    void scriptOnlyKeepsKnownChoicesAndMediaGenerationStillRequiresConfiguration() {
+        var service = new WorkbenchMediaOptionsService(new MiniMaxAIConfigProperties(),
+                new ComfyUiConfigProperties(), new XfyunTtsConfigProperties(), "api", List.of());
+        Project project = new Project();
+        project.setVoiceProvider(service.scriptVoiceChoice("xfyun"));
+        project.setVideoProvider(service.scriptVideoChoice("minimax"));
+        project.setMusicProvider(service.scriptMusicChoice("none"));
+        assertEquals("xfyun", project.getVoiceProvider());
+        assertEquals("minimax", project.getVideoProvider());
+        assertThrows(IllegalArgumentException.class, () -> service.voiceForProject(project));
+        assertThrows(IllegalArgumentException.class, () -> service.videoForProject(project));
+        assertThrows(IllegalArgumentException.class, () -> service.scriptVideoChoice("unknown"));
+        assertThrows(IllegalArgumentException.class, () -> service.scriptVoiceChoice("unknown"));
+        assertThrows(IllegalArgumentException.class, () -> service.scriptMusicChoice("unknown"));
+    }
+
+    @Test
+    void englishAvailabilityMatchesEachConfiguredProvider() {
+        var config = new XfyunTtsConfigProperties();
+        config.setAppId("fixture"); config.setApiKey("fixture"); config.setApiSecret("fixture");
+        var service = new WorkbenchMediaOptionsService(new MiniMaxAIConfigProperties(),
+                new ComfyUiConfigProperties(), config, "api", List.of());
+        assertEquals("en", service.validateVoiceLanguage("edge", "en"));
+        assertEquals("zh", service.validateVoiceLanguage("xfyun", null));
+        assertThrows(IllegalArgumentException.class, () -> service.validateVoiceLanguage("xfyun", "en"));
+        config.setEnglishVoice("authorized-english-fixture");
+        assertEquals("en", service.validateVoiceLanguage("xfyun", "en"));
+        assertThrows(IllegalArgumentException.class, () -> service.validateVoiceLanguage("edge", "fr"));
+    }
+
+    @Test
     void unconfiguredServicesCannotBeSelected() {
         MiniMaxAIConfigProperties config = new MiniMaxAIConfigProperties();
         WorkbenchMediaOptionsService service = new WorkbenchMediaOptionsService(

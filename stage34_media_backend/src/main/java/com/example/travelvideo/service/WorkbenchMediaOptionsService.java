@@ -59,9 +59,13 @@ public class WorkbenchMediaOptionsService {
         return Map.of(
                 "outputFormats", VideoOutputSettings.options(),
                 "voiceProviders", List.of(
-                        option(EDGE, "Edge TTS", true, "当前工作台配音服务"),
-                        option(XFYUN, "科大讯飞语音合成", xfyun.isConfigured(),
-                                xfyun.isConfigured() ? "已配置" : "尚未配置讯飞 APPID、APIKey、APISecret")),
+                        voiceOption(EDGE, "Edge TTS", true, "支持中文和英文配音", List.of("zh", "en")),
+                        voiceOption(XFYUN, "科大讯飞语音合成", xfyun.isConfigured(),
+                                xfyun.isConfigured() ? "已配置" : "尚未配置讯飞 APPID、APIKey、APISecret",
+                                xfyun.getEnglishVoice() == null || xfyun.getEnglishVoice().isBlank()
+                                        ? List.of("zh") : List.of("zh", "en"))),
+                "voiceLanguages", List.of(Map.of("id", "zh", "label", "中文"), Map.of("id", "en", "label", "英文")),
+                "defaultVoiceLanguage", VoiceLanguage.CHINESE,
                 "videoProviders", List.of(
                         option(LOCAL, "图片合成（无模型）", true, "直接用素材图片合成视频，不调用图生视频模型"),
                         option(MINIMAX, "MiniMax 网页 API（图生视频）", minimaxConfigured(),
@@ -78,6 +82,24 @@ public class WorkbenchMediaOptionsService {
 
     public String voiceForProject(Project project) {
         return validateVoice(project.getVoiceProvider());
+    }
+
+    /** 仅生成分镜时保存服务选择，实际生成媒体时再检查平台配置。 */
+    public String scriptVoiceChoice(String value) {
+        String id = value == null || value.isBlank() ? EDGE : value.trim();
+        if (!List.of(EDGE, XFYUN).contains(id)) throw new IllegalArgumentException("不支持的配音服务: " + id);
+        return id;
+    }
+    public String scriptVideoChoice(String value) {
+        String id = value == null || value.isBlank() ? defaultVideoProvider() : value.trim();
+        if (!List.of(LOCAL, MINIMAX, COMFYUI_CLOUD, COMFYUI_CLOUD_NEW).contains(id)) throw new IllegalArgumentException("不支持的视频服务: " + id);
+        return id;
+    }
+    public String scriptMusicChoice(String value) {
+        String id = value == null || value.isBlank() ? NO_MUSIC : value.trim();
+        if (!NO_MUSIC.equals(id) && musicProviders.stream().noneMatch(p -> p.id().equals(id)))
+            throw new IllegalArgumentException("不支持的配乐服务: " + id);
+        return id;
     }
 
     public String videoForProject(Project project) {
@@ -128,6 +150,15 @@ public class WorkbenchMediaOptionsService {
             throw new IllegalArgumentException("新配音 API 尚未接入，当前不可选择");
         }
         throw new IllegalArgumentException("不支持的配音服务: " + selected);
+    }
+
+    public String validateVoiceLanguage(String provider, String value) {
+        String language = VoiceLanguage.normalize(value);
+        if (XFYUN.equals(validateVoice(provider)) && VoiceLanguage.ENGLISH.equals(language)
+                && (xfyun.getEnglishVoice() == null || xfyun.getEnglishVoice().isBlank())) {
+            throw new IllegalArgumentException("讯飞尚未配置英文音色，请选择 Edge TTS 或配置 XFYUN_TTS_ENGLISH_VOICE");
+        }
+        return language;
     }
 
     public String validateVideo(String value) {
@@ -183,5 +214,12 @@ public class WorkbenchMediaOptionsService {
 
     private Map<String, Object> option(String id, String label, boolean available, String description) {
         return Map.of("id", id, "label", label, "available", available, "description", description);
+    }
+
+    private Map<String, Object> voiceOption(String id, String label, boolean available,
+                                           String description, List<String> languages) {
+        var result = new java.util.LinkedHashMap<>(option(id, label, available, description));
+        result.put("languages", languages);
+        return result;
     }
 }

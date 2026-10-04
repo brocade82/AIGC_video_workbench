@@ -81,6 +81,7 @@ public class WorkbenchMediaGenerationService {
             if (scenes.isEmpty()) {
                 throw new IllegalArgumentException("项目还没有分镜");
             }
+            voiceService.requireReady(project, scenes);
 
             Path base = Paths.get("data", "projects", "p" + projectId).toAbsolutePath().normalize();
             Files.createDirectories(base);
@@ -115,6 +116,8 @@ public class WorkbenchMediaGenerationService {
                     if (!writeLibraryImage(project, scene, imagePath)) {
                         Path original = base.resolve("scene_" + scene.getSceneNo() + "_demo_source.png");
                         demoMediaProvider.generateImage(prompt, original.toString());
+                        scene.setImageOrigin("AI");
+                        scene.setSourceAssetKey(null);
                         scene.setImageSourcePath(original.toString());
                         ImageFrameWriter.write(original, imagePath, output.width(), output.height(), output.fitMode());
                     }
@@ -126,8 +129,7 @@ public class WorkbenchMediaGenerationService {
                 job.setMessage("正在准备 " + voiceService.label(project) + " 配音");
                 jobRepository.save(job);
 
-                String narration = scene.getNarration() == null || scene.getNarration().isBlank()
-                        ? project.getTitle() : scene.getNarration();
+                String narration = VoiceLanguage.textFor(project, scene);
                 String emotion = scene.getEmotion() == null ? "温暖" : scene.getEmotion();
                 Path existingVoice = usableMediaPath(scene.getVoicePath());
                 Path expectedVoice = voiceService.generatedPath(project, base, scene.getSceneNo());
@@ -229,6 +231,8 @@ public class WorkbenchMediaGenerationService {
             VideoOutputSettings output = VideoOutputSettings.from(project);
             ImageFrameWriter.write(source, target, output.width(), output.height(), output.fitMode());
             scene.setImageSourcePath(source.toString());
+            scene.setImageOrigin("REAL");
+            scene.setSourceAssetKey("rag:" + relative);
             assetCatalogService.markRagUsed(relative);
             return true;
         } catch (Exception e) {

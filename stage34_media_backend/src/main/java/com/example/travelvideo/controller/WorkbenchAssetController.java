@@ -36,6 +36,10 @@ public class WorkbenchAssetController {
     private final ComplianceRecordRepository complianceRecordRepository;
     private final String reviewToken;
     private final Path dataRoot;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.example.travelvideo.service.AssetVectorService vectors;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.example.travelvideo.repository.StoryboardRepository storyboards;
 
     public WorkbenchAssetController(AssetRepository assetRepository, AssetLicenseService licenseService,
                                     AssetCatalogService catalogService, ProjectRepository projectRepository,
@@ -51,10 +55,20 @@ public class WorkbenchAssetController {
         this.dataRoot = Path.of(dataDir).toAbsolutePath().normalize();
     }
 
-    @PostMapping
     public Map<String, Object> upload(
-            @RequestParam("file") MultipartFile file,
-            @RequestParam(value = "source", required = false) String source) throws Exception {
+            MultipartFile file, String source) throws Exception {
+        return uploadPartitioned(file, source, "UNKNOWN", "", "");
+    }
+
+    @PostMapping
+    public Map<String, Object> uploadPartitioned(@RequestParam("file") MultipartFile file,
+            @RequestParam(value = "source", required = false) String source,
+            @RequestParam(defaultValue = "UNKNOWN") String imageOrigin,
+            @RequestParam(defaultValue = "") String description,
+            @RequestParam(defaultValue = "") String sourceUrl) throws Exception {
+        String origin = com.example.travelvideo.service.AssetProvenance.normalize(imageOrigin);
+        if (description.length() > 8000 || sourceUrl.length() > 2000) throw new IllegalArgumentException("图片描述或来源链接过长");
+        if (!sourceUrl.isBlank() && !sourceUrl.matches("https?://.*")) throw new IllegalArgumentException("来源链接应为 HTTP 或 HTTPS 地址");
         String name = file.getOriginalFilename() == null
                 ? "upload_" + System.currentTimeMillis() : file.getOriginalFilename();
         if (file.isEmpty()) throw new IllegalArgumentException("上传文件不能为空");
@@ -66,7 +80,9 @@ public class WorkbenchAssetController {
         if (type == null) throw new IllegalArgumentException("仅支持 PNG/JPG/WebP 图片、MP3/WAV/AAC 音频或 MP4/MOV/WebM 视频");
         Map<String, Object> license = licenseService.check(name, type, source);
 
-        File dir = dataRoot.resolve("assets/uploads").toFile();
+        String partition = "image".equals(type) && "REAL".equals(origin) ? "assets/real/uploads"
+                : "image".equals(type) && "AI".equals(origin) ? "assets/ai/uploads" : "assets/uploads";
+        File dir = dataRoot.resolve(partition).toFile();
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IllegalStateException("无法创建素材上传目录");
         String safeName = name.replaceAll("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]", "_");
         File target = new File(dir, UUID.randomUUID() + "_" + safeName);
@@ -75,6 +91,8 @@ public class WorkbenchAssetController {
         Asset asset = new Asset();
         asset.setName(name);
         asset.setType(type);
+        asset.setImageOrigin(origin); asset.setSourceType(sourceUrl.isBlank() ? "upload" : "web");
+        asset.setDescription(description); asset.setSourceUrl(sourceUrl); asset.setIndexStatus("PENDING");
         asset.setFilePath(target.getPath());
         asset.setSizeBytes(file.getSize());
         asset.setLicenseStatus((String) license.get("status"));
@@ -86,7 +104,8 @@ public class WorkbenchAssetController {
 
         Map<String, Object> result = view(asset);
         result.put("reason", license.get("reason"));
-        result.put("url", "/data/assets/uploads/" + target.getName());
+        result.put("url", "/data/" + partition + "/" + target.getName());
+        if (vectors != null && "image".equals(type)) vectors.indexAssetAsync(asset.getId());
         return result;
     }
 
@@ -105,8 +124,17 @@ public class WorkbenchAssetController {
             @RequestParam(defaultValue = "40") int size,
             @RequestParam(required = false) String type,
             @RequestParam(required = false) String license,
-            @RequestParam(defaultValue = "false") boolean recent) {
-        return catalogService.catalog(page, size, type, license, recent);
+            @RequestParam(defaultValue = "false") boolean recent,
+            @RequestParam(required = false) String origin) {
+        var result = catalogService.catalog(page, size, type, license, recent, origin);
+        if (vectors != null) {
+            @SuppressWarnings("unchecked") var entries = (List<Map<String, Object>>) result.get("items");
+            for (var entry : entries) {
+                if (vectors.indexed(entry)) entry.put("indexStatus", "INDEXED");
+                else if ("INDEXED".equals(entry.get("indexStatus"))) entry.put("indexStatus", "PENDING");
+            }
+        }
+        return result;
     }
 
     @PutMapping("/{id}/license")
@@ -151,6 +179,12 @@ public class WorkbenchAssetController {
         boolean inUse = projectRepository.findAll().stream()
                 .anyMatch(project -> project.getSelectedAssetIds() != null && project.getSelectedAssetIds().contains(id));
         if (inUse) throw new IllegalArgumentException("素材正在被项目使用，请先移除项目关联");
+        if (storyboards != null && storyboards.existsBySourceAssetKey(String.valueOf(id)))
+            throw new IllegalArgumentException("素材已用于分镜，请先更换分镜图片");
+        if (vectors != null) {
+            try { vectors.remove(String.valueOf(id)); }
+            catch (Exception e) { throw new IllegalStateException("移除素材向量失败，请重试", e); }
+        }
         if (asset.getFilePath() != null) {
             new File(asset.getFilePath()).delete();
         }
@@ -170,8 +204,9 @@ public class WorkbenchAssetController {
         item.put("proof", asset.getProof());
         item.put("sizeBytes", asset.getSizeBytes());
         item.put("uploadedAt", asset.getUploadedAt());
-        item.put("url", asset.getFilePath() == null ? ""
-                : "/data/assets/uploads/" + new File(asset.getFilePath()).getName());
+        item.put("url", com.example.travelvideo.service.AssetProvenance.url(asset.getFilePath()));
+        item.put("sourceType", asset.getSourceType() == null ? "upload" : asset.getSourceType());
+        AssetCatalogService.addProvenance(item, asset);
         return item;
     }
 }

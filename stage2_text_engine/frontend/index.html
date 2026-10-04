@@ -11,7 +11,7 @@
     <header class="header">
         <div class="header-inner">
             <h1 class="logo">🏯 浙江文旅AI生成系统</h1>
-            <span class="subtitle">视频文案 · 分镜脚本 · 海报文案 — 一键生成</span>
+            <span class="subtitle">视频文案 · 分镜脚本 — 一键生成</span>
         </div>
     </header>
 
@@ -21,30 +21,28 @@
             <h2 class="panel-title">📋 创作参数</h2>
 
             <form id="generateForm" class="form">
-                <!-- 素材目录两级选择：先选一级目录，再选对应的下一级目录 -->
-                <div class="asset-hierarchy" aria-label="素材目录两级选择">
-                    <div class="asset-hierarchy-title">
-                        <strong>素材一级分类</strong>
-                        <span>城市、非遗文化、场景为并列目录</span>
-                    </div>
-                    <div class="asset-category-buttons" role="tablist" aria-label="素材一级分类">
-                        <button type="button" class="asset-category-button active" data-asset-category="city" role="tab" aria-selected="true">
-                            <strong>城市</strong><span>city</span>
-                        </button>
-                        <button type="button" class="asset-category-button" data-asset-category="intangible" role="tab" aria-selected="false">
-                            <strong>非遗文化</strong><span>intangible</span>
-                        </button>
-                        <button type="button" class="asset-category-button" data-asset-category="scenic" role="tab" aria-selected="false">
-                            <strong>场景</strong><span>scenic</span>
-                        </button>
-                    </div>
-                    <div class="form-group asset-child-group">
-                        <label for="asset_item">下一级目录 <span class="required">*</span></label>
-                        <select id="asset_item" required disabled>
-                            <option value="">请先选择一级分类</option>
-                        </select>
-                        <div id="assetSelectionHint" class="asset-selection-hint">请选择上面的一级分类</div>
-                    </div>
+                <!-- 城市 -->
+                <div class="form-group">
+                    <label for="city">城市 <span class="required">*</span></label>
+                    <select id="city" required>
+                        <option value="">请选择城市</option>
+                    </select>
+                </div>
+
+                <!-- 景区 -->
+                <div class="form-group">
+                    <label for="scenic_spot">景区 <span class="optional">(可选)</span></label>
+                    <select id="scenic_spot">
+                        <option value="">不指定（全景介绍）</option>
+                    </select>
+                </div>
+
+                <!-- 主题 -->
+                <div class="form-group">
+                    <label for="theme">主题 <span class="required">*</span></label>
+                    <select id="theme" required>
+                        <option value="">请选择主题</option>
+                    </select>
                 </div>
 
                 <!-- 目标人群 -->
@@ -78,13 +76,17 @@
                         placeholder="补充素材描述，如：春天拍摄，突出柳树桃花；或提供额外的文字素材..."></textarea>
                 </div>
 
+                <!-- 上传素材 -->
+                <div class="form-group">
+                    <label for="materialFiles">上传素材 <span class="optional">(可选，图片/文本，优先使用)</span></label>
+                    <input type="file" id="materialFiles" multiple accept=".jpg,.jpeg,.png,.webp,.gif,.txt,.md">
+                    <div id="uploadStatus" class="upload-status"></div>
+                </div>
+
                 <!-- 按钮组 -->
                 <div class="form-actions">
                     <button type="submit" id="btnGenerate" class="btn btn-primary">
                         ✨ 生成视频文案分镜
-                    </button>
-                    <button type="button" id="btnPoster" class="btn btn-secondary">
-                        🎨 生成海报文案
                     </button>
                 </div>
 
@@ -151,18 +153,6 @@
             </div>
         </section>
     </main>
-
-    <!-- 海报弹窗 -->
-    <div id="posterModal" class="modal" style="display:none;">
-        <div class="modal-overlay"></div>
-        <div class="modal-content">
-            <div class="modal-header">
-                <h2>🎨 海报文案</h2>
-                <button class="modal-close">&times;</button>
-            </div>
-            <div id="posterContent" class="poster-content"></div>
-        </div>
-    </div>
 
     <!-- 加载遮罩 -->
     <div id="loadingOverlay" class="loading-overlay" style="display:none;">

@@ -11,4 +11,5 @@ public interface StoryboardRepository extends JpaRepository<Storyboard, Long> {
 
     List<Storyboard> findByProjectIdOrderBySceneNo(Long projectId);
     long countByProjectId(Long projectId);
+    boolean existsBySourceAssetKey(String sourceAssetKey);
 }

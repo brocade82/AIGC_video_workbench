@@ -35,8 +35,8 @@ export function checkVisual(prompt: string): SafetyFinding[] {
   return findMatches(prompt, VISUAL_RULES)
 }
 
-export function checkShot(shot: { script: string; voiceover: string; visual: string }): SafetyFinding[] {
-  return [...checkText(shot.script), ...checkText(shot.voiceover), ...checkVisual(shot.visual)]
+export function checkShot(shot: { script: string; voiceover: string; visual: string; generationPrompt?: string; subtitle?: string }): SafetyFinding[] {
+  return [...checkText(shot.script), ...checkText(shot.voiceover), ...checkText(shot.subtitle || ''), ...checkVisual(shot.visual), ...checkVisual(shot.generationPrompt || '')]
 }
 
 export function highestSeverity(findings: SafetyFinding[]): Severity | null {

@@ -1,6 +1,8 @@
 export type TaskStatus = 'pending' | 'running' | 'completed' | 'failed'
 export type TaskStage = 'rag' | 'script' | 'image' | 'audio' | 'compose'
 export type AssetType = 'image' | 'audio' | 'video'
+export type ImageOrigin = 'REAL' | 'AI' | 'UNKNOWN'
+export type VoiceLanguage = 'zh' | 'en'
 export type LicenseStatus = 'authorized' | 'pending' | 'blocked'
 export type Severity = 'low' | 'medium' | 'high'
 export type WatermarkAlgorithm = 'LSB-PIXEL' | 'DCT-SIM' | 'METADATA'
@@ -10,6 +12,7 @@ export interface MediaProviderOption {
   label: string
   available: boolean
   description: string
+  languages?: VoiceLanguage[]
 }
 
 export interface MediaOptions {
@@ -22,6 +25,8 @@ export interface MediaOptions {
     defaultFitMode: 'cover' | 'contain'
   }
   voiceProviders: MediaProviderOption[]
+  voiceLanguages?: Array<{ id: VoiceLanguage; label: string }>
+  defaultVoiceLanguage?: VoiceLanguage
   videoProviders: MediaProviderOption[]
   musicProviders: MediaProviderOption[]
   defaultVoiceProvider: string
@@ -34,6 +39,7 @@ export interface GenerateParams {
   outputResolution?: '720P' | '1080P' | '2K'
   fitMode?: 'cover' | 'contain'
   voiceProvider?: string
+  voiceLanguage?: VoiceLanguage
   videoProvider?: string
   musicProvider?: string
   musicPrompt?: string
@@ -50,6 +56,11 @@ export interface GenerateParams {
 }
 
 export interface StoryboardShot {
+  shotType?: '片头' | '正片' | '片尾'
+  generationPrompt?: string
+  startTime?: string
+  endTime?: string
+  candidateImages?: Stage2CandidateImage[]
   id: string
   seq: number
   sceneNo?: number
@@ -70,6 +81,8 @@ export interface StoryboardShot {
   musicUrl?: string
   imagePath?: string
   imageUserSelected?: boolean
+  imageOrigin?: ImageOrigin
+  sourceAssetKey?: string
   videoPath?: string
   voicePath?: string
   musicPath?: string
@@ -80,7 +93,27 @@ export interface StoryboardShot {
   safety?: SafetyFinding[]
 }
 
+export interface Stage2CandidateImage {
+  image_url: string
+  alt?: string
+  source?: 'user' | 'pexels'
+  score?: number
+  query?: string
+  photographer?: string
+  photographer_url?: string
+  url?: string
+}
+
+export interface Stage2Material {
+  filename: string
+  kind: 'image' | 'text'
+  size: number
+  image_url?: string
+  url?: string
+}
+
 export interface GenerateTask {
+  ragSources?: Array<{material_name: string; scene_type: string; snippet: string}>
   id: string
   serialNo?: number
   projectId?: number
@@ -98,6 +131,7 @@ export interface GenerateTask {
   videoReady?: boolean
   renderOutdated?: boolean
   renderJobId?: number
+  jobType?: string
   currentScene?: number | null
   totalScenes?: number
   scenePhase?: string
@@ -109,6 +143,7 @@ export interface GenerateTask {
 export interface MediaJob {
   id: number
   jobType?: string
+  storyboardId?: number | null
   status: string
   progress?: number | null
   message?: string | null
@@ -128,10 +163,16 @@ export interface AssetItem {
   licenseMeta: ShotLicense
   uploadedAt: string
   url?: string
-  sourceType?: 'upload' | 'rag'
+  sourceType?: 'upload' | 'rag' | 'generated' | 'web'
+  imageOrigin?: ImageOrigin
+  description?: string
+  sourceUrl?: string
+  generationModel?: string
+  generationJobId?: number
+  indexStatus?: string
   lastUsedAt?: string
   recentAt?: string
-  recentReason?: 'uploaded' | 'used'
+  recentReason?: 'uploaded' | 'used' | 'generated'
   available?: boolean
   sceneKey?: string
   watermark?: WatermarkInfo

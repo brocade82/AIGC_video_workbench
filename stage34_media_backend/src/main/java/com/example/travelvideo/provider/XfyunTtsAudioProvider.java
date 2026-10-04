@@ -1,6 +1,7 @@
 package com.example.travelvideo.provider;
 
 import com.example.travelvideo.config.XfyunTtsConfigProperties;
+import com.example.travelvideo.service.VoiceLanguage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -47,6 +48,10 @@ public class XfyunTtsAudioProvider {
     }
 
     public String generateVoice(String text, String outputPath) throws Exception {
+        return generateVoice(text, outputPath, VoiceLanguage.CHINESE);
+    }
+
+    public String generateVoice(String text, String outputPath, String language) throws Exception {
         if (!config.isConfigured()) {
             throw new IllegalStateException("讯飞语音合成未配置 APPID、APIKey 或 APISecret");
         }
@@ -60,8 +65,7 @@ public class XfyunTtsAudioProvider {
         int timeoutMs = Math.max(1000, config.getTimeoutMs());
         Map<String, Object> request = Map.of(
                 "common", Map.of("app_id", config.getAppId()),
-                "business", Map.of("aue", "raw", "auf", "audio/L16;rate=16000",
-                        "vcn", config.getVoice(), "tte", "UTF8"),
+                "business", businessParameters(language),
                 "data", Map.of("status", 2, "text", Base64.getEncoder().encodeToString(textBytes)));
         AudioListener listener = new AudioListener(mapper);
         WebSocket socket = null;
@@ -99,6 +103,16 @@ public class XfyunTtsAudioProvider {
         } finally {
             if (socket != null) socket.abort();
         }
+    }
+
+    Map<String, Object> businessParameters(String language) {
+        String voice = VoiceLanguage.ENGLISH.equals(VoiceLanguage.normalize(language))
+                ? config.getEnglishVoice() : config.getVoice();
+        if (voice == null || voice.isBlank()) {
+            throw new IllegalStateException("讯飞英文音色尚未配置，请设置 XFYUN_TTS_ENGLISH_VOICE");
+        }
+        return Map.of("aue", "raw", "auf", "audio/L16;rate=16000",
+                "vcn", voice, "tte", "UTF8", "reg", "2");
     }
 
     String signedUrl(Instant now) throws Exception {

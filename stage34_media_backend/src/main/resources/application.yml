@@ -109,8 +109,43 @@ file:
 # demo = Stage2 文案 + 本地/RAG 图片 + 项目所选配音服务
 # api = 本地 RAG/已选图片 + 所选 MiniMax API/云端 ComfyUI 图生视频 + 项目所选配音服务
 workbench:
+  # 独立文生图：SSH 10.11.154.191:20044 -> 本地 18191 -> 云端 ComfyUI 8188。
+  # 先运行 connect-comfyui-images.ps1；20044 是 SSH 登录端口，不能作为 HTTP API 地址。
+  images:
+    enabled: ${IMAGE_API_ENABLED:true}
+    base-url: ${IMAGE_API_BASE_URL:http://127.0.0.1:18191}
+    api-key: ${IMAGE_API_KEY:}
+    workflow: ${IMAGE_API_WORKFLOW:classpath:comfyui/sdxl_t2i_api.json}
+    model-label: ${IMAGE_MODEL_LABEL:云端 SDXL（waiSHUFFLENOOB）}
+    output-node: ${IMAGE_OUTPUT_NODE:8}
+    input-mappings:
+      prompt: ${IMAGE_PROMPT_INPUT:3.text}
+      "[negativePrompt]": ${IMAGE_NEGATIVE_INPUT:4.text}
+      seed: ${IMAGE_SEED_INPUT:6.seed}
+      width: ${IMAGE_WIDTH_INPUT:5.width}
+      height: ${IMAGE_HEIGHT_INPUT:5.height}
+      "[batchSize]": ${IMAGE_BATCH_INPUT:5.batch_size}
+    timeout-ms: 30000
+    poll-interval-ms: 2000
+    max-wait-ms: 600000
+    max-count: 8
+    max-dimension: 2048
+    max-pixels: 4194304
+  # 图片描述/提示词向量化；真实和 AI 向量存放在 data/asset-vectors/real 与 ai。
+  asset-vector:
+    enabled: ${ASSET_VECTOR_ENABLED:false}
+    endpoint: ${ASSET_VECTOR_ENDPOINT:}
+    api-key: ${ASSET_VECTOR_API_KEY:}
+    model: ${ASSET_VECTOR_MODEL:}
+    timeout-ms: 30000
   media-mode: api
   script-fallback: false
+  # 本地 FFmpeg：逐镜头/逐转场渲染，最多两个视频输入；并发数默认为 1。
+  video:
+    decode-threads: ${WORKBENCH_VIDEO_DECODE_THREADS:2}
+    encode-threads: ${WORKBENCH_VIDEO_ENCODE_THREADS:2}
+    filter-threads: ${WORKBENCH_VIDEO_FILTER_THREADS:1}
+    max-concurrent-processes: ${WORKBENCH_VIDEO_MAX_CONCURRENT_PROCESSES:1}
   audio:
     # 未选择独立背景音乐时，保留图生视频返回的原声并与旁白混合。
     preserve-source-when-no-music: ${WORKBENCH_PRESERVE_SOURCE_AUDIO:true}
@@ -135,6 +170,7 @@ workbench:
 free-tts:
   python-path: ${FREE_TTS_PYTHON:../stage2_text_engine/.venv/Scripts/python.exe}
   script-path: scripts/edge_tts_generate.py
+  english-voice: ${FREE_TTS_ENGLISH_VOICE:en-US-AriaNeural}
 
 # 科大讯飞在线语音合成（流式版）；默认基础发音人小燕，具体授权以讯飞控制台为准。
 # APPID/APIKey/APISecret 留空时，前端无法选择讯飞配音。
@@ -145,4 +181,6 @@ xfyun:
     api-key: ${XFYUN_TTS_API_KEY:}
     api-secret: ${XFYUN_TTS_API_SECRET:}
     voice: ${XFYUN_TTS_VOICE:xiaoyan}
+    # 填入控制台已授权的英文音色名称后，讯飞才开放英文选项。
+    english-voice: ${XFYUN_TTS_ENGLISH_VOICE:}
     timeout-ms: ${XFYUN_TTS_TIMEOUT_MS:60000}

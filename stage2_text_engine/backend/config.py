@@ -14,7 +14,7 @@ load_dotenv(os.path.join(os.path.dirname(BASE_DIR), ".env"))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 # ======== LLM 配置 ========
-# OpenAI 兼容接口；默认使用 DeepSeek，负责阶段二文案、分镜和海报文案。
+# 支持 OpenAI 兼容接口（DeepSeek、通义千问、智谱等）
 LLM_CONFIG = {
     "api_base": os.environ.get("LLM_API_BASE", "https://api.deepseek.com/v1"),
     "api_key": os.environ.get("LLM_API_KEY", ""),
@@ -40,12 +40,6 @@ SCENIC_SPOTS = [
     "西湖", "雁荡山", "乌镇", "西塘古镇", "普陀山", "神仙居",
     "天台山", "仙都", "江郎山", "横店影视城", "南浔古镇",
     "西溪国家湿地公园", "千岛湖", "台州府城", "云和梯田"
-]
-
-INTANGIBLE_ITEMS = [
-    "东阳木雕", "杭罗织造技艺", "湖笔制作技艺", "金华火腿腌制技艺",
-    "蓝夹缬技艺", "龙泉宝剑锻制技艺", "龙泉青瓷烧制技艺", "瓯塑",
-    "青田石雕", "庆元木拱桥传统营造技艺", "绍兴黄酒酿制技艺", "越剧",
 ]
 
 THEMES = ["自然风光", "人文历史", "非遗文化", "美食", "综合"]

@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import type { GenerateParams, GenerateTask, MediaJob, StoryboardShot, TaskStage } from '@/types'
 import { scenicSites } from '@/utils/mock'
 import { sortByCreationTime } from '@/utils/projectTime'
+import { durationLabel, durationSeconds } from '@/utils/videoDuration'
 import {
   createProject,
   deleteProject,
@@ -10,6 +11,7 @@ import {
   fetchProjectDetail,
   fetchProjects,
   generateAssets,
+  generateStoryboardVideo,
   renderVideo as composeExistingAssets,
   regenerateStoryboard,
   createStoryboards,
@@ -32,19 +34,6 @@ function projectStatusToTask(status: string): 'pending' | 'running' | 'completed
   return 'completed'
 }
 
-function durationLabel(seconds: number) {
-  if (seconds <= 15) return '15s'
-  if (seconds <= 30) return '30s'
-  if (seconds <= 60) return '60s'
-  if (seconds <= 90) return '90s'
-  return '3min'
-}
-
-function durationSeconds(label?: string | null) {
-  if (!label) return 30
-  return { '15s': 15, '30s': 30, '60s': 60, '90s': 90, '3min': 180 }[label] ?? 30
-}
-
 function sceneKeyFor(scenic: string) {
   return scenicSites.find((site) => site.name === scenic)?.sceneKey ?? 'lake'
 }
@@ -59,6 +48,7 @@ function paramsFrom(project: any): GenerateParams {
     style: project.videoStyle || '唯美抒情',
     duration: durationSeconds(project.duration),
     voiceProvider: project.voiceProvider || 'edge',
+    voiceLanguage: project.voiceLanguage || 'zh',
     videoProvider: project.videoProvider || 'local',
     aspectRatio: project.aspectRatio || '16:9',
     outputResolution: project.outputResolution || '720P',
@@ -75,6 +65,11 @@ function shotFromRemote(remote: any, task: GenerateTask): StoryboardShot {
   return {
     id: String(remote.id),
     seq: remote.sceneNo,
+    shotType: remote.shotType || '正片',
+    generationPrompt: remote.generationPrompt || '',
+    startTime: remote.startTime || '',
+    endTime: remote.endTime || '',
+    candidateImages: remote.candidateImages || [],
     sceneType: remote.sceneType || '中景',
     cameraMovement: remote.cameraMovement || '',
     transition: remote.transition || '切',
@@ -92,6 +87,7 @@ function shotFromRemote(remote: any, task: GenerateTask): StoryboardShot {
     musicUrl: mediaUrl(remote.musicUrl),
     imagePath: remote.imagePath || '',
     imageUserSelected: remote.imageUserSelected === true,
+    imageOrigin: remote.imageOrigin || 'UNKNOWN', sourceAssetKey: remote.sourceAssetKey,
     videoPath: remote.videoPath || '',
     voicePath: remote.voicePath || '',
     musicPath: remote.musicPath || '',
@@ -137,6 +133,7 @@ function taskFromProject(project: any): GenerateTask {
 function applyJobToTask(task: GenerateTask, job: MediaJob) {
   task.error = undefined
   task.renderJobId = job.id
+  task.jobType = job.jobType
   task.currentScene = job.currentScene ?? null
   task.totalScenes = job.totalScenes ?? task.totalScenes ?? task.shots.length
   task.scenePhase = job.scenePhase || undefined
@@ -161,6 +158,7 @@ function applyJobToTask(task: GenerateTask, job: MediaJob) {
 function taskFromDetail(detail: any): GenerateTask {
   const task = taskFromProject(detail)
   task.shots = (detail.storyboards ?? []).map((remote: any) => shotFromRemote(remote, task))
+  task.ragSources = detail.ragSources || []
   if ((detail.jobs ?? []).length) {
     applyJobToTask(task, detail.jobs[0])
   }
@@ -213,19 +211,22 @@ export const useTaskStore = defineStore('tasks', () => {
 
   async function ensureDetail(id: string) {
     const task = findTask(id)
-    if (!task || !task.projectId) return
+    if (!task || !task.projectId) return false
     try {
       const detail = await fetchProjectDetail(task.projectId)
       const full = taskFromDetail(detail)
       full.shots = full.shots.length ? full.shots : (task.shots || [])
       const index = tasks.value.findIndex((item) => item.id === id)
-      if (index >= 0) Object.assign(tasks.value[index], { ...full, params: task.params })
+      if (index < 0) return false
+      Object.assign(tasks.value[index], { ...full, params: task.params })
+      return true
     } catch {
       // 保留已有列表，不阻断演示
+      return false
     }
   }
 
-  async function createTask(params: GenerateParams) {
+  async function createTask(params: GenerateParams, scriptOnly = false) {
     const payload = {
       city: params.city,
       scenicSpot: params.scenic,
@@ -234,6 +235,7 @@ export const useTaskStore = defineStore('tasks', () => {
       videoStyle: params.style,
       duration: durationLabel(params.duration),
       voiceProvider: params.voiceProvider,
+      voiceLanguage: params.voiceLanguage || 'zh',
       videoProvider: params.videoProvider,
       aspectRatio: params.aspectRatio || '16:9',
       outputResolution: params.outputResolution || '720P',
@@ -242,7 +244,8 @@ export const useTaskStore = defineStore('tasks', () => {
       musicPrompt: params.musicPrompt || '',
       customMaterials: params.dialogue || '',
       selectedAssetIds: params.customAssets.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0),
-      generateScript: true
+      generateScript: true,
+      scriptOnly
     }
     const detail = await createProject(payload)
     const task = taskFromDetail(detail)
@@ -328,6 +331,29 @@ export const useTaskStore = defineStore('tasks', () => {
     }
   }
 
+  async function regenerateSceneVideo(id: string, storyboardId: string) {
+    const task = findTask(id)
+    if (!task?.projectId || ['running', 'pending'].includes(task.status)) return { ok: false, refreshed: false }
+    task.status = 'running'; task.stage = 'image'; task.progress = 0
+    task.stageLabel = '正在提交当前分镜视频生成任务'; task.error = undefined
+    try {
+      const job = await generateStoryboardVideo(storyboardId)
+      applyJobToTask(task, job)
+      const ok = await pollJobAndUpdate(task, job.id)
+      const refreshed = await ensureDetail(id)
+      return { ok, refreshed }
+    } catch (error: any) {
+      const refreshed = await ensureDetail(id)
+      const current = findTask(id) || task
+      if (!refreshed) {
+        current.status = 'completed'
+        current.stageLabel = '当前分镜视频生成未完成'
+      }
+      current.error = error?.response?.data?.message || error?.message || '当前分镜视频生成失败'
+      return { ok: false, refreshed }
+    }
+  }
+
   async function composeVideoForTask(id: string) {
     const task = findTask(id)
     if (!task?.projectId) return false
@@ -408,14 +434,15 @@ export const useTaskStore = defineStore('tasks', () => {
     const remote = shots.map((shot, index) => ({
       id: shot.id,
       sceneNo: index + 1,
+      shotType: shot.shotType || '正片',
+      generationPrompt: shot.generationPrompt || '',
       sceneType: shot.sceneType || '中景',
       cameraMovement: shot.cameraMovement || '',
       transition: shot.transition || '切',
       visualPrompt: shot.visual,
       copywriting: shot.script,
       narration: shot.voiceover,
-      subtitle: shot.voiceover !== task.shots.find((item) => item.id === shot.id)?.voiceover
-        ? shot.voiceover : (shot.subtitle || shot.voiceover),
+      subtitle: shot.subtitle || shot.voiceover,
       emotion: shot.emotion || '温暖',
       bgmStyle: shot.music || '',
       duration: shot.duration || 5,
@@ -437,7 +464,7 @@ export const useTaskStore = defineStore('tasks', () => {
     }
   }
 
-  async function regenerateShot(taskId: string, _shotId: string) {
+  async function rebuildStoryboardPlan(taskId: string) {
     const task = findTask(taskId)
     if (!task?.projectId) return null
     const detail = await regenerateStoryboard(task.projectId)
@@ -453,11 +480,13 @@ export const useTaskStore = defineStore('tasks', () => {
     try {
       await updateStoryboard(id, {
         sceneNo: shot.seq,
+        shotType: shot.shotType || '正片',
+        generationPrompt: shot.generationPrompt || '',
         visualPrompt: shot.visual,
         cameraMovement: shot.cameraMovement || '',
         copywriting: shot.script,
         narration: shot.voiceover,
-        subtitle: shot.voiceover,
+        subtitle: shot.subtitle || shot.voiceover,
         emotion: shot.emotion,
         bgmStyle: shot.music,
         duration: shot.duration,
@@ -485,11 +514,12 @@ export const useTaskStore = defineStore('tasks', () => {
     ensureDetail,
     refreshProject,
     renderVideoForTask,
+    regenerateSceneVideo,
     composeVideoForTask,
     retryTask,
     removeTask,
     saveShots,
-    regenerateShot,
+    rebuildStoryboardPlan,
     updateSingleShot
   }
 })

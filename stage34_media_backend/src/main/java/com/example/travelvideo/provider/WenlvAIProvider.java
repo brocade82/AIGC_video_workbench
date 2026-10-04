@@ -140,8 +140,8 @@ public class WenlvAIProvider implements AIProvider {
         requestDto.setTheme(theme);
         requestDto.setTargetAudience(targetAudience);
         requestDto.setVideoStyle(videoStyle);
-        requestDto.setDuration(duration);
-        requestDto.setCustomMaterials(customMaterials != null ? customMaterials : "");
+        requestDto.setDuration(com.example.travelvideo.service.VideoDurationSettings.stage2Duration(duration));
+        requestDto.setCustomMaterials(com.example.travelvideo.service.VideoDurationSettings.stage2Materials(duration, customMaterials));
         requestDto.setAspectRatio(aspectRatio);
 
         String url = apiProperties.getBaseUrl() + apiProperties.getGeneratePath();

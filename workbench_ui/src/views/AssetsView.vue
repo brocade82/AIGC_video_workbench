@@ -1,41 +1,104 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, Delete, Microphone, Picture, UploadFilled, VideoCamera } from '@element-plus/icons-vue'
-import { useAssetStore } from '@/stores/assets'
+import { mapAsset, useAssetStore } from '@/stores/assets'
+import { deleteAsset, fetchJob, fetchVectorOptions, indexAssetVector, rebuildAssetVectors, searchAssetVectors } from '@/api/modules'
 import StatCard from '@/components/StatCard.vue'
-import type { AssetItem, AssetType, LicenseStatus } from '@/types'
+import ImageOriginTag from '@/components/ImageOriginTag.vue'
+import type { AssetItem, AssetType, ImageOrigin, LicenseStatus } from '@/types'
 
 const assetStore = useAssetStore()
 const typeFilter = ref('')
 const licenseFilter = ref('')
 const sourceInput = ref('')
-const activeTab = ref<'all' | 'recent'>('all')
+const router = useRouter()
+const route = useRoute()
+const uploadOrigin = ref<ImageOrigin>('UNKNOWN')
+const description = ref('')
+const sourceUrl = ref('')
+const activeTab = ref<'all' | 'REAL' | 'AI' | 'UNKNOWN' | 'recent'>(route.query.origin === 'AI' ? 'AI' : 'all')
 const page = ref(1)
 const pageSize = 40
+const origin = computed(() => ['REAL', 'AI', 'UNKNOWN'].includes(activeTab.value) ? activeTab.value as ImageOrigin : '')
+const vectorAvailable = ref(false)
+const searchQuery = ref('')
+const searching = ref(false)
+const semanticMode = ref(false)
+const semanticAssets = ref<AssetItem[]>([])
+const searchError = ref('')
+const indexMessage = ref('')
+const indexing = ref(false)
+const displayAssets = computed(() => semanticMode.value ? semanticAssets.value.filter(a => !licenseFilter.value || a.license === licenseFilter.value.toLowerCase()) : assetStore.assets)
+let searchVersion = 0
+let indexTimer: ReturnType<typeof setTimeout> | undefined
+let disposed = false
 
-function refresh() {
-  return assetStore.loadAssets({
+async function refresh() {
+  await assetStore.loadAssets({
     page: page.value - 1,
     size: pageSize,
-    type: typeFilter.value,
+    type: origin.value ? 'image' : typeFilter.value,
+    origin: origin.value,
     license: licenseFilter.value,
     recent: activeTab.value === 'recent'
   })
+  if (semanticMode.value) await semanticSearch()
+}
+
+async function semanticSearch() {
+  if (!vectorAvailable.value || !searchQuery.value.trim() || origin.value === 'UNKNOWN') return
+  const version = ++searchVersion
+  searching.value = true
+  searchError.value = ''
+  semanticMode.value = true
+  try {
+    const result = await searchAssetVectors(searchQuery.value, origin.value || 'ALL')
+    if (version === searchVersion) semanticAssets.value = result.items.map(mapAsset)
+  } catch (e) {
+    if (version === searchVersion) { semanticAssets.value = []; searchError.value = e instanceof Error ? e.message : '检索失败' }
+  } finally { if (version === searchVersion) searching.value = false }
+}
+function resetSearch() { searchVersion++; semanticMode.value = false; searching.value = false; searchError.value = ''; semanticAssets.value = [] }
+
+async function buildIndex() {
+  indexing.value = true
+  try {
+    const job = await rebuildAssetVectors(origin.value || 'ALL')
+    async function poll() {
+      try {
+        const current = await fetchJob(job.id)
+        if (disposed) return
+        indexMessage.value = `${current.message || '正在建立索引'}（${current.progress || 0}%）`
+        if (['QUEUED', 'RUNNING'].includes(current.status)) indexTimer = setTimeout(poll, 2000)
+        else { indexing.value = false; await refresh() }
+      } catch (e) { indexing.value = false; indexMessage.value = e instanceof Error ? e.message : '进度加载失败，请稍后刷新' }
+    }
+    await poll()
+  } catch (e) { indexing.value = false; ElMessage.error(e instanceof Error ? e.message : '索引任务提交失败') }
+}
+async function retryIndex(asset: AssetItem) {
+  try { await indexAssetVector(asset.id); await refresh(); ElMessage.success('索引已更新') }
+  catch (e) { ElMessage.error(e instanceof Error ? e.message : '索引更新失败') }
 }
 
 watch([activeTab, typeFilter, licenseFilter], () => {
+  if (activeTab.value === 'recent' || origin.value === 'UNKNOWN') resetSearch()
   page.value = 1
   void refresh()
 })
 watch(page, () => void refresh())
 void refresh()
+void fetchVectorOptions().then(o => { vectorAvailable.value = o.available }).catch(() => { vectorAvailable.value = false })
+onUnmounted(() => { disposed = true; clearTimeout(indexTimer); searchVersion++ })
 
 async function handleFileChange(file: { name: string; raw?: File }) {
   const raw = file.raw
   if (!raw) return
   try {
-    const result = await assetStore.uploadAsset(raw, sourceInput.value)
+    const result = await assetStore.uploadAsset(raw, sourceInput.value, uploadOrigin.value, description.value, sourceUrl.value)
+    resetSearch()
     activeTab.value = 'recent'
     typeFilter.value = ''
     licenseFilter.value = ''
@@ -64,7 +127,7 @@ function licenseMeta(status: LicenseStatus) {
 
 async function removeAsset(asset: AssetItem) {
   try {
-    await assetStore.removeAsset(asset.id)
+    await deleteAsset(asset.id)
     await refresh()
     if (page.value > 1 && page.value > Math.ceil(assetStore.total / pageSize)) page.value--
     ElMessage.success('素材已移除')
@@ -86,6 +149,7 @@ function typeIcon(type: AssetType) {
       <StatCard label="视频素材" :value="assetStore.videoCount" tone="neutral" :icon="VideoCamera" />
       <StatCard label="凭证已审核" :value="assetStore.reviewedCount" tone="neutral" :icon="CircleCheck" />
     </div>
+    <p class="partition-counts">实拍图片 {{ assetStore.realImageCount }} 张 · AI 图片 {{ assetStore.aiImageCount }} 张 · 来源待确认 {{ assetStore.unknownImageCount }} 张</p>
 
     <section class="band">
       <div class="band-title">
@@ -95,8 +159,15 @@ function typeIcon(type: AssetType) {
         </div>
       </div>
       <div class="source-row">
+        <el-select v-model="uploadOrigin" class="filter-select" aria-label="上传图片性质">
+          <el-option label="来源待确认" value="UNKNOWN" /><el-option label="实拍图片" value="REAL" /><el-option label="AI 图片" value="AI" />
+        </el-select>
         <el-input v-model="sourceInput" placeholder="上传前填写素材来源（如：浙江省文化和旅游厅官方素材库）" class="source-input" clearable />
         <span class="muted">来源仅供审核参考；上传后需在合规中心登记授权凭证</span>
+      </div>
+      <div class="source-row">
+        <el-input v-model="description" maxlength="8000" placeholder="图片内容描述（用于语义检索）" class="source-input" clearable />
+        <el-input v-model="sourceUrl" maxlength="2000" placeholder="原网页地址（可选，仅登记来源）" class="source-input" clearable />
       </div>
       <el-upload drag multiple :auto-upload="false" :show-file-list="false" accept=".png,.jpg,.jpeg,.webp,.wav,.mp3,.aac,.mp4,.mov,.webm" :on-change="handleFileChange" class="upload-zone">
         <el-icon class="upload-icon"><UploadFilled /></el-icon>
@@ -111,12 +182,15 @@ function typeIcon(type: AssetType) {
       <div class="band-title">
         <div>
           <h2>素材库</h2>
-          <p class="sub">当前筛选共 {{ assetStore.total }} 个素材；内置图片与上传素材均计入顶部数量</p>
+          <p class="sub">{{ semanticMode ? `语义检索找到 ${displayAssets.length} 张图片` : `当前筛选共 ${assetStore.total} 个素材` }}；实拍与 AI 图片独立保存和索引</p>
         </div>
         <div class="toolbar">
           <button type="button" class="library-tab" :class="{ active: activeTab === 'all' }" @click="activeTab = 'all'">全部</button>
+          <button type="button" class="library-tab" :class="{ active: activeTab === 'REAL' }" @click="activeTab = 'REAL'">实拍图片</button>
+          <button type="button" class="library-tab" :class="{ active: activeTab === 'AI' }" @click="activeTab = 'AI'">AI 图片</button>
+          <button type="button" class="library-tab" :class="{ active: activeTab === 'UNKNOWN' }" @click="activeTab = 'UNKNOWN'">待确认</button>
           <button type="button" class="library-tab" :class="{ active: activeTab === 'recent' }" @click="activeTab = 'recent'">最近</button>
-          <el-select v-model="typeFilter" placeholder="全部类型" clearable class="filter-select">
+          <el-select v-model="typeFilter" placeholder="全部类型" clearable class="filter-select" :disabled="!!origin || semanticMode">
             <el-option label="图片" value="image" />
             <el-option label="音频" value="audio" />
             <el-option label="视频" value="video" />
@@ -128,15 +202,25 @@ function typeIcon(type: AssetType) {
           </el-select>
         </div>
       </div>
-      <div v-if="assetStore.error" class="empty-tip">
+      <div class="search-row">
+        <el-input v-model="searchQuery" maxlength="2000" :disabled="!vectorAvailable || origin === 'UNKNOWN' || activeTab === 'recent'" placeholder="按图片描述进行语义检索" clearable @keyup.enter="semanticSearch" @clear="resetSearch" />
+        <el-button :disabled="!vectorAvailable || !searchQuery.trim() || origin === 'UNKNOWN' || activeTab === 'recent'" :loading="searching" @click="semanticSearch">检索</el-button>
+        <el-button v-if="semanticMode" @click="resetSearch">返回素材列表</el-button>
+        <el-button :disabled="!vectorAvailable || origin === 'UNKNOWN'" :loading="indexing" @click="buildIndex">补建{{ origin === 'REAL' ? '实拍' : origin === 'AI' ? 'AI' : '全部' }}索引</el-button>
+        <el-button type="primary" plain @click="router.push('/images')">AI 文生图</el-button>
+      </div>
+      <p v-if="!vectorAvailable" class="muted">向量化服务尚未启用；图片会先保存，配置后可分别补建索引。</p>
+      <p v-if="indexMessage" class="muted">{{ indexMessage }}</p>
+      <div v-if="searchError" class="empty-tip">{{ searchError }} <el-button link @click="semanticSearch">重试</el-button></div>
+      <div v-else-if="assetStore.error" class="empty-tip">
         {{ assetStore.error }} <el-button link type="primary" @click="refresh">重试</el-button>
       </div>
-      <div v-else-if="assetStore.loading" class="empty-tip">正在加载素材…</div>
-      <div v-else-if="!assetStore.assets.length" class="empty-tip">{{ activeTab === 'recent' ? '还没有最近上传或使用的素材' : '暂无素材' }}</div>
+      <div v-else-if="assetStore.loading || searching" class="empty-tip">正在加载素材…</div>
+      <div v-else-if="!displayAssets.length" class="empty-tip">{{ semanticMode ? '该分区没有匹配的已索引图片，可先补建索引' : activeTab === 'recent' ? '还没有最近上传或使用的素材' : '暂无素材' }}</div>
       <div v-else class="asset-grid">
-        <div v-for="asset in assetStore.assets" :key="asset.id" class="asset-item">
+        <div v-for="asset in displayAssets" :key="asset.id" class="asset-item">
           <div class="asset-preview">
-            <img v-if="asset.type === 'image' && asset.url && asset.available" :src="asset.url" :alt="asset.name" loading="lazy" />
+            <el-image v-if="asset.type === 'image' && asset.url && asset.available" :src="asset.url" :alt="asset.name" :preview-src-list="[asset.url]" preview-teleported fit="contain" loading="lazy" />
             <audio v-else-if="asset.type === 'audio' && asset.url && asset.available" :src="asset.url" controls preload="none" />
             <video v-else-if="asset.type === 'video' && asset.url && asset.available" :src="asset.url" controls preload="metadata" />
             <div v-else class="type-block" :class="`type-${asset.type}`">
@@ -146,11 +230,15 @@ function typeIcon(type: AssetType) {
           </div>
           <div class="asset-body">
             <div class="asset-name" :title="asset.name">{{ asset.name }}</div>
+            <ImageOriginTag v-if="asset.type === 'image'" :origin="asset.imageOrigin" />
+            <p v-if="asset.generationModel" class="asset-meta muted">{{ asset.generationModel }}</p>
+            <p v-if="asset.type === 'image'" class="asset-meta muted">{{ asset.indexStatus === 'INDEXED' ? '已建索引' : asset.indexStatus === 'FAILED' ? '索引失败，可重试' : asset.imageOrigin === 'UNKNOWN' ? '来源确认后可建立索引' : '待建索引' }}<el-button v-if="vectorAvailable && asset.imageOrigin !== 'UNKNOWN' && asset.indexStatus !== 'INDEXED'" link size="small" @click="retryIndex(asset)">建立索引</el-button></p>
             <div class="asset-meta muted">{{ asset.sourceType === 'rag' ? '内置图片' : asset.size }} · {{ asset.uploadedAt || '本地素材' }}</div>
             <div v-if="activeTab === 'recent'" class="asset-meta muted">
-              {{ asset.recentReason === 'used' ? '最近使用' : '最近上传' }}：{{ asset.recentAt }}
+              {{ asset.recentReason === 'used' ? '最近使用' : asset.recentReason === 'generated' ? '最近生成' : '最近上传' }}：{{ asset.recentAt }}
             </div>
             <div class="license-line" :title="asset.licenseMeta.source">{{ asset.licenseMeta.source }}</div>
+            <div v-if="asset.sourceUrl" class="license-line muted" :title="asset.sourceUrl">原网页：{{ asset.sourceUrl }}</div>
             <div class="license-line muted">{{ asset.licenseMeta.owner }} · {{ asset.licenseMeta.proof }}</div>
             <div class="asset-footer">
               <el-tag :type="asset.license === 'authorized' && !asset.reviewed ? 'warning' : licenseMeta(asset.license).type" size="small" effect="light">
@@ -163,7 +251,7 @@ function typeIcon(type: AssetType) {
           </div>
         </div>
       </div>
-      <el-pagination v-if="!assetStore.error && assetStore.total > pageSize" v-model:current-page="page"
+      <el-pagination v-if="!semanticMode && !assetStore.error && assetStore.total > pageSize" v-model:current-page="page"
         :page-size="pageSize" :total="assetStore.total" layout="total, prev, pager, next" class="library-pagination" />
     </section>
   </div>
@@ -215,6 +303,7 @@ function typeIcon(type: AssetType) {
 }
 
 .asset-preview img,
+.asset-preview .el-image,
 .asset-preview video {
   width: 100%;
   height: 100%;
@@ -320,4 +409,8 @@ function typeIcon(type: AssetType) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.search-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.search-row .el-input { flex: 1; min-width: 220px; }
+.partition-counts { color: var(--muted); margin: 0 0 16px; }
+.toolbar { flex-wrap: wrap; }
 </style>

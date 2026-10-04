@@ -48,6 +48,9 @@ public class Project {
     /** 首次创建项目时锁定的媒体服务。旧项目字段为空时沿用工作台默认值。 */
     private String voiceProvider;
 
+    /** 首次创建时选择的配音语言：zh 中文、en 英文；旧项目为空时使用中文。 */
+    private String voiceLanguage;
+
     private String videoProvider;
 
     /** 项目画幅与最终输出规格；旧项目为空时按 16:9、720P、裁切铺满处理。 */
@@ -90,6 +93,8 @@ public class Project {
      */
     @Column(columnDefinition = "TEXT")
     private String description;
+    @Column(columnDefinition = "LONGTEXT")
+    private String ragSourcesJson;
 
     /**
      * 项目状态

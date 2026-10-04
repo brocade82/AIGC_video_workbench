@@ -42,6 +42,9 @@ file:
     base-dir: ./data
 
 workbench:
+  # 离线演示默认不调用云端文生图；显式设置 IMAGE_API_ENABLED=true 后可单独启用。
+  images:
+    enabled: ${IMAGE_API_ENABLED:false}
   rag-assets-dir: ${RAG_ASSETS_DIR:../stage2_text_engine/zj_wenlv_rag/assets/img}
   ui-dir: ${WORKBENCH_UI_DIR:../workbench_ui}
   media-mode: demo

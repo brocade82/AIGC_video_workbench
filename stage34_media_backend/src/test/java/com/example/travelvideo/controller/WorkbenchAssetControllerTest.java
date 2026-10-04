@@ -77,6 +77,13 @@ class WorkbenchAssetControllerTest {
             Path saved = root.resolve("assets/uploads").resolve(
                     String.valueOf(response.get("url")).substring("/data/assets/uploads/".length()));
             assertArrayEquals(content, Files.readAllBytes(saved));
+            var real = controller.uploadPartitioned(file, "摄影", "REAL", "西湖实拍", "https://example.test/photo");
+            assertEquals("REAL", real.get("imageOrigin")); assertEquals("web", real.get("sourceType"));
+            assertTrue(String.valueOf(real.get("url")).startsWith("/data/assets/real/uploads/"));
+            var ai = controller.uploadPartitioned(file, "AI", "AI", "西湖 AI 图", "");
+            assertEquals("AI", ai.get("imageOrigin"));
+            assertTrue(String.valueOf(ai.get("url")).startsWith("/data/assets/ai/uploads/"));
+            assertThrows(IllegalArgumentException.class, () -> controller.uploadPartitioned(file, "", "WRONG", "", ""));
         } finally {
             if (root.normalize().startsWith(target)) {
                 List<Path> files;

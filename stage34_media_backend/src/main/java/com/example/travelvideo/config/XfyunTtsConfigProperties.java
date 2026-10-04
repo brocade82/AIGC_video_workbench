@@ -13,6 +13,8 @@ public class XfyunTtsConfigProperties {
     private String apiKey = "";
     private String apiSecret = "";
     private String voice = "xiaoyan";
+    /** 已在讯飞控制台授权的英文音色；未设置时仅提供中文选项。 */
+    private String englishVoice = "";
     private int timeoutMs = 60000;
 
     public boolean isConfigured() {

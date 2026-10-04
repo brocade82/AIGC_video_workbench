@@ -11,6 +11,8 @@ public class VueRouteController {
 
     @GetMapping(value = {
             "/generate",
+            "/text-tools",
+            "/images",
             "/tasks",
             "/assets",
             "/videos",

@@ -21,4 +21,6 @@ public interface JobRepository
     List<Job> findByProjectIdOrderByIdDesc(Long projectId);
 
     Job findFirstByProjectIdOrderByIdDesc(Long projectId);
+
+    boolean existsByProjectIdAndStatusIn(Long projectId, List<String> statuses);
 }

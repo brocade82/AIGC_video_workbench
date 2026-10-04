@@ -30,6 +30,8 @@ public class WebConfig implements WebMvcConfigurer {
         String ragLocation = toFileUrl(ragAssetsDir);
         registry.addResourceHandler("/data/**").addResourceLocations(dataLocation);
         registry.addResourceHandler("/rag-assets/**").addResourceLocations(ragLocation);
+        registry.addResourceHandler("/stage2-materials/**").addResourceLocations(
+                toFileUrl(Paths.get(ragAssetsDir).resolveSibling("user_uploads").toString()));
     }
 
     private String toFileUrl(String relative) {

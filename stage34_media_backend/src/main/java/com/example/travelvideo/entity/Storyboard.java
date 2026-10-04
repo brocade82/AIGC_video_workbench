@@ -16,6 +16,16 @@ public class Storyboard {
      */
     private Integer sceneNo;
 
+    /** 阶段二镜头角色与英文生成提示词。旧项目无值时按正片处理。 */
+    private String shotType;
+    @Column(columnDefinition = "TEXT")
+    private String generationPrompt;
+    private String startTime;
+    private String endTime;
+    /** 阶段二候选配图及出处；只由后端生成或选材流程写入。 */
+    @Column(columnDefinition = "LONGTEXT")
+    private String candidateImagesJson;
+
     /** 景别：远景/全景/中景/近景/特写 */
     private String sceneType;
 
@@ -72,6 +82,8 @@ public class Storyboard {
     /** 未裁切的图片来源，避免重试时反复裁切生成图。仅由后端素材流程设置。 */
     @Column(columnDefinition = "TEXT")
     private String imageSourcePath;
+    private String sourceAssetKey;
+    private String imageOrigin;
 
     private String videoFingerprint;
 
@@ -114,6 +126,17 @@ public class Storyboard {
         return id;
     }
 
+    public String getShotType() { return shotType; }
+    public void setShotType(String value) { shotType = value; }
+    public String getGenerationPrompt() { return generationPrompt; }
+    public void setGenerationPrompt(String value) { generationPrompt = value; }
+    public String getStartTime() { return startTime; }
+    public void setStartTime(String value) { startTime = value; }
+    public String getEndTime() { return endTime; }
+    public void setEndTime(String value) { endTime = value; }
+    public String getCandidateImagesJson() { return candidateImagesJson; }
+    public void setCandidateImagesJson(String value) { candidateImagesJson = value; }
+
     public void setId(Long id) {
         this.id = id;
     }
@@ -152,6 +175,10 @@ public class Storyboard {
     public void setCameraMovement(String value) { cameraMovement = value; }
     public String getImageSourcePath() { return imageSourcePath; }
     public void setImageSourcePath(String value) { imageSourcePath = value; }
+    public String getSourceAssetKey() { return sourceAssetKey; }
+    public void setSourceAssetKey(String value) { sourceAssetKey = value; }
+    public String getImageOrigin() { return imageOrigin; }
+    public void setImageOrigin(String value) { imageOrigin = value; }
     public String getVideoFingerprint() { return videoFingerprint; }
     public void setVideoFingerprint(String value) { videoFingerprint = value; }
 

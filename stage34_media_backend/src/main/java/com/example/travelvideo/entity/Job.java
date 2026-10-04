@@ -20,6 +20,9 @@ public class Job {
      */
     private String jobType;
 
+    /** 单镜头媒体任务的目标分镜；整项目任务为空。 */
+    private Long storyboardId;
+
     /**
      * 任务状态
      * PENDING / RUNNING / COMPLETED / FAILED
@@ -31,7 +34,7 @@ public class Job {
      */
     private Integer progress;
 
-    /** 当前处理的分镜在本次任务中的顺序，从 1 开始；项目级阶段为空。 */
+    /** 当前处理的分镜在项目中的顺序，从 1 开始；项目级阶段为空。 */
     private Integer currentScene;
     private Integer totalScenes;
     /** IMAGE / VOICE / VIDEO / SCENE_READY / MUSIC / VALIDATE / RENDER / COMPOSE / COMPLETE */
@@ -85,6 +88,9 @@ public class Job {
     public void setJobType(String jobType) {
         this.jobType = jobType;
     }
+
+    public Long getStoryboardId() { return storyboardId; }
+    public void setStoryboardId(Long storyboardId) { this.storyboardId = storyboardId; }
 
 
     public String getStatus() {

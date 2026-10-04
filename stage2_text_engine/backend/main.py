@@ -15,30 +15,31 @@ import os
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 import uvicorn
 import logging
 
 from backend.config import (
-    CITIES, SCENIC_SPOTS, INTANGIBLE_ITEMS, THEMES, TARGET_AUDIENCES, VIDEO_STYLES, DURATIONS,
+    CITIES, SCENIC_SPOTS, THEMES, TARGET_AUDIENCES, VIDEO_STYLES, DURATIONS,
     LLM_CONFIG,
 )
 from backend.storyboard_schema import (
     GenerateRequest, GenerateResponse,
-    PosterRequest, PosterResponse,
     SearchRequest, SearchResult,
 )
-from backend.agent import generate_storyboard, generate_poster
+from backend.agent import generate_storyboard
 from backend.rag_service import get_rag_service
+from backend.user_materials import save_uploaded, get_image_candidates, list_materials, delete_material, USER_UPLOAD_DIR
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="浙江文旅AI生成系统",
-    description="基于RAG+LLM多智能体的浙江文旅视频文案/分镜/海报自动生成",
+    description="基于RAG+LLM多智能体的浙江文旅视频文案/分镜自动生成",
     version="1.0.0",
 )
 
@@ -58,24 +59,18 @@ app.add_middleware(
 @app.get("/api/health")
 async def health():
     rag_loaded = False
-    image_index_ready = False
     try:
         rag_service = get_rag_service()
         rag_service._ensure_loaded()
         rag_loaded = True
     except Exception:
         pass
-    try:
-        from backend.pexels_search import EMB_PATH, RECORDS_PATH
-        image_index_ready = os.path.exists(EMB_PATH) and os.path.exists(RECORDS_PATH)
-    except Exception:
-        pass
 
     return {
         "status": "ok",
         "rag_loaded": rag_loaded,
-        "image_index_ready": image_index_ready,
-        "model_configured": bool(LLM_CONFIG["api_key"]),
+        "model_configured": bool(LLM_CONFIG["api_key"]) and LLM_CONFIG["api_key"] != "your-api-key-here",
+        "schema_version": "2.1",
     }
 
 
@@ -90,38 +85,28 @@ async def api_generate(req: GenerateRequest):
         raise HTTPException(status_code=400, detail=f"不支持的城市：{req.city}，可选：{CITIES}")
 
     try:
-        result = generate_storyboard(req)
+        result = await run_in_threadpool(generate_storyboard, req)
     except FileNotFoundError as e:
         raise HTTPException(status_code=503, detail=f"RAG索引未就绪：{str(e)}")
     except Exception as e:
         logger.exception("生成失败")
         raise HTTPException(status_code=500, detail=f"生成失败：{str(e)}")
 
-    # 图片索引不可用时只跳过候选配图，不影响主文案分镜链路。
+    # 为每个分镜匹配候选配图（图片索引未就绪时自动跳过，不影响文案分镜生成）
+    user_imgs = get_image_candidates()
+    for shot in result.storyboard:
+        shot.candidate_images = list(user_imgs)
     try:
         from backend.pexels_search import get_image_search
-        matched = get_image_search().match_shots(result.storyboard, top_k=3)
-        image_map = {item["shot_id"]: item["images"] for item in matched}
+        matched = await run_in_threadpool(get_image_search().match_shots, result.storyboard, top_k=3)
+        img_map = {m["shot_id"]: m["images"] for m in matched}
+        # 用户上传的图片优先：前置到每个分镜候选图最前面，爬取图排后
         for shot in result.storyboard:
-            shot.candidate_images = image_map.get(shot.shot_id, [])
+            shot.candidate_images = user_imgs + img_map.get(shot.shot_id, [])
     except Exception as e:
-        logger.warning("分镜候选配图跳过：%s", e)
+        logger.warning(f"分镜配图跳过：{e}")
 
     return result
-
-
-# ============================================================
-# 海报文案生成
-# ============================================================
-@app.post("/api/generate-poster", response_model=PosterResponse)
-async def api_generate_poster(req: PosterRequest):
-    """海报文案生成接口"""
-    try:
-        result = generate_poster(req)
-        return result
-    except Exception as e:
-        logger.exception("海报生成失败")
-        raise HTTPException(status_code=500, detail=f"生成失败：{str(e)}")
 
 
 # ============================================================
@@ -132,7 +117,7 @@ async def api_search(req: SearchRequest):
     """素材检索接口"""
     try:
         rag_service = get_rag_service()
-        results = rag_service.search(
+        results = await run_in_threadpool(rag_service.search,
             query=req.query,
             scene_type=req.scene_type or "",
             top_k=req.top_k,
@@ -153,7 +138,6 @@ async def api_options():
         "data": {
             "cities": CITIES,
             "scenic_spots": SCENIC_SPOTS,
-            "intangible_items": INTANGIBLE_ITEMS,
             "themes": THEMES,
             "target_audiences": TARGET_AUDIENCES,
             "video_styles": VIDEO_STYLES,
@@ -163,11 +147,48 @@ async def api_options():
 
 
 # ============================================================
-# 本地文旅图片静态服务 —— 必须先于根路径前端挂载
+# 用户素材上传
 # ============================================================
-ASSET_IMG_DIR = os.path.join(PROJECT_ROOT, "zj_wenlv_rag", "assets", "img")
-if os.path.exists(ASSET_IMG_DIR):
-    app.mount("/assets/img", StaticFiles(directory=ASSET_IMG_DIR), name="assets_img")
+@app.post("/api/upload-materials")
+async def api_upload_materials(files: list[UploadFile] = File(...)):
+    """上传用户素材（图片/文本），持久保存，生成时优先使用"""
+    if not files:
+        raise HTTPException(status_code=400, detail="未选择文件")
+    try:
+        records = await run_in_threadpool(save_uploaded, files)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"code": 0, "data": records}
+
+
+@app.get("/api/materials")
+async def api_materials():
+    return {"code": 0, "data": list_materials()}
+
+
+@app.delete("/api/materials/{kind}/{filename}")
+async def api_delete_material(kind: str, filename: str):
+    try:
+        delete_material(kind, filename)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    return {"code": 0, "message": "素材已移除，后续生成不再使用；已生成项目不受影响"}
+
+
+# ============================================================
+# 本地图片（Pexels 分镜配图）静态服务 —— 必须先于 "/" 挂载
+# ============================================================
+PEXELS_IMG_DIR = os.path.join(PROJECT_ROOT, "zj_wenlv_rag", "assets", "img")
+if os.path.exists(PEXELS_IMG_DIR):
+    app.mount("/assets/img", StaticFiles(directory=PEXELS_IMG_DIR), name="assets_img")
+
+
+# ============================================================
+# 用户上传素材静态服务 —— 必须先于 "/" 挂载
+# ============================================================
+app.mount("/user_uploads", StaticFiles(directory=USER_UPLOAD_DIR, check_dir=False), name="user_uploads")
 
 
 # ============================================================

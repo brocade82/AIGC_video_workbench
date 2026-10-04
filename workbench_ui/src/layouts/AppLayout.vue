@@ -1,10 +1,19 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Expand, Film, Fold, List, Lock, MagicStick, Picture, Setting, VideoCamera } from '@element-plus/icons-vue'
 
 const route = useRoute()
-const collapsed = ref(false)
+const mobileQuery = window.matchMedia('(max-width: 720px)')
+const mobile = ref(mobileQuery.matches)
+const collapsed = ref(mobile.value)
+function updateViewport(event: MediaQueryListEvent) {
+  mobile.value = event.matches
+  collapsed.value = event.matches
+}
+mobileQuery.addEventListener('change', updateViewport)
+onBeforeUnmount(() => mobileQuery.removeEventListener('change', updateViewport))
+watch(() => route.path, () => { if (mobile.value) collapsed.value = true })
 
 const pageTitle = computed(() => (route.meta.title as string) ?? '工作台')
 const activeMenu = computed(() => {
@@ -32,6 +41,10 @@ const activeMenu = computed(() => {
           <el-icon><List /></el-icon>
           <template #title>任务中心</template>
         </el-menu-item>
+        <el-menu-item index="/text-tools">
+          <el-icon><MagicStick /></el-icon>
+          <template #title>文旅资料</template>
+        </el-menu-item>
         <el-menu-item index="/storyboard">
           <el-icon><Film /></el-icon>
           <template #title>分镜工作台</template>
@@ -39,6 +52,10 @@ const activeMenu = computed(() => {
         <el-menu-item index="/assets">
           <el-icon><Picture /></el-icon>
           <template #title>素材库</template>
+        </el-menu-item>
+        <el-menu-item index="/images">
+          <el-icon><Picture /></el-icon>
+          <template #title>AI 文生图</template>
         </el-menu-item>
         <el-menu-item index="/videos">
           <el-icon><VideoCamera /></el-icon>
@@ -54,9 +71,10 @@ const activeMenu = computed(() => {
         </el-menu-item>
       </el-menu>
     </aside>
+    <button v-if="mobile && !collapsed" class="menu-backdrop" type="button" aria-label="关闭导航" @click="collapsed = true" />
     <section class="main">
       <header class="topbar">
-        <button class="collapse-btn" type="button" @click="collapsed = !collapsed">
+        <button class="collapse-btn" type="button" :aria-label="collapsed ? '展开导航' : '收起导航'" @click="collapsed = !collapsed">
           <el-icon><Expand v-if="collapsed" /><Fold v-else /></el-icon>
         </button>
         <div class="crumb">{{ pageTitle }}</div>
@@ -206,6 +224,9 @@ const activeMenu = computed(() => {
 }
 
 @media (max-width: 720px) {
+  .sidebar:not(.collapsed) { position: absolute; inset: 0 auto 0 0; z-index: 21; box-shadow: 4px 0 16px #0002; }
+  .menu-backdrop { position: absolute; inset: 0 0 0 var(--sidebar-width); z-index: 20; border: 0; background: #0003; }
+  .topbar { padding: 0 12px; }
   .user-name {
     display: none;
   }

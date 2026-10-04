@@ -136,10 +136,12 @@ class PexelsImageSearch:
                 "alt": rec.get("alt", ""),
                 "query": rec.get("query", ""),
                 "photographer": rec.get("photographer", ""),
+                "photographer_url": rec.get("photographer_url", ""),
                 "url": rec.get("url", ""),
                 "width": rec.get("width"),
                 "height": rec.get("height"),
                 "score": float(scores[idx]),
+                "source": "pexels",
             })
         return results
 

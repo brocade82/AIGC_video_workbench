@@ -69,22 +69,36 @@ public class RealMediaGenerationService {
 
     @Async
     public void generateFullMedia(Long projectId, Long jobId, String videoProvider) {
+        generateMedia(projectId, jobId, videoProvider, null);
+    }
+
+    @Async
+    public void generateStoryboardMedia(Long projectId, Long storyboardId, Long jobId, String videoProvider) {
+        generateMedia(projectId, jobId, videoProvider, storyboardId);
+    }
+
+    private void generateMedia(Long projectId, Long jobId, String videoProvider, Long storyboardId) {
+        boolean singleScene = storyboardId != null;
         Job job = jobRepository.findById(jobId).orElseThrow();
         try {
             Project project = projectRepository.findById(projectId)
                     .orElseThrow(() -> new RuntimeException("项目不存在: " + projectId));
-            List<Storyboard> scenes = storyboardRepository.findByProjectIdOrderBySceneNo(projectId);
-            if (scenes.isEmpty()) {
+            List<Storyboard> allScenes = storyboardRepository.findByProjectIdOrderBySceneNo(projectId);
+            if (allScenes.isEmpty()) {
                 throw new RuntimeException("项目没有分镜，请先完成 Stage2 文案分镜生成");
             }
+            List<Storyboard> scenes = singleScene
+                    ? List.of(allScenes.stream().filter(scene -> storyboardId.equals(scene.getId())).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("目标分镜不属于当前项目"))) : allScenes;
+            voiceService.requireReady(project, scenes);
 
             Path base = Paths.get("data", "projects", "p" + projectId).toAbsolutePath().normalize();
             Files.createDirectories(base);
             String providerLabel = WorkbenchMediaOptionsService.MINIMAX.equals(videoProvider)
                     ? "MiniMax API" : WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW.equals(videoProvider)
                     ? "新 ComfyUI 实例" : "旧 ComfyUI 实例";
-            update(job, 3, "Stage3/4 开始：本地 RAG 图片 + " + providerLabel
-                    + " 图生视频 + " + voiceService.label(project));
+            update(job, 3, singleScene ? "准备当前分镜已保存的图片与配音"
+                    : "Stage3/4 开始：本地 RAG 图片 + " + providerLabel + " 图生视频 + " + voiceService.label(project));
 
             VideoOutputSettings output = VideoOutputSettings.from(project);
             VideoOutputSettings apiFrame = new VideoOutputSettings(output.aspectRatio(), "720P", output.fitMode());
@@ -98,20 +112,18 @@ public class RealMediaGenerationService {
             int total = scenes.size();
             int done = 0;
             for (Storyboard scene : scenes) {
-                JobProgress.scene(job, done + 1, total, "IMAGE");
+                int scenePosition = allScenes.indexOf(scene) + 1;
+                JobProgress.scene(job, scenePosition, allScenes.size(), "IMAGE");
                 update(job, JobProgress.mediaPercent(done, total, 0), "正在准备分镜图片");
                 scene.setImageUserSelected(StoryboardImageSelection.isUserSelected(scene));
-                Path imagePath = resolveSceneImage(project, scene, base, output, frameWidth, frameHeight);
+                Path imagePath = resolveSceneImage(project, scene, base, output, frameWidth, frameHeight, singleScene);
                 fileValidationService.validateImageFile(imagePath.toString());
                 scene.setImagePath(imagePath.toString());
                 storyboardRepository.save(scene);
-                JobProgress.scene(job, done + 1, total, "VOICE");
+                JobProgress.scene(job, scenePosition, allScenes.size(), "VOICE");
                 update(job, JobProgress.mediaPercent(done, total, 0.2), "正在准备 " + voiceService.label(project) + " 配音");
 
-                String narration = scene.getNarration();
-                if (narration == null || narration.isBlank()) {
-                    narration = project.getTitle();
-                }
+                String narration = VoiceLanguage.textFor(project, scene);
                 String emotion = scene.getEmotion();
                 if (emotion == null || emotion.isBlank()) {
                     emotion = "温暖";
@@ -131,14 +143,16 @@ public class RealMediaGenerationService {
                 fileValidationService.validateAudioFile(voicePath.toString());
                 scene.setVoicePath(voicePath.toString());
                 storyboardRepository.save(scene);
-                JobProgress.scene(job, done + 1, total, "VIDEO");
+                JobProgress.scene(job, scenePosition, allScenes.size(), "VIDEO");
                 update(job, JobProgress.mediaPercent(done, total, 0.4), "正在检查已有分镜视频");
 
                 String fingerprint = videoFingerprint(project, videoProvider, output, scene, imagePath, frameWidth, frameHeight);
                 boolean legacy = scene.getVideoFingerprint() == null && output.legacyFraming();
                 String reusable = legacy || fingerprint.equals(scene.getVideoFingerprint()) ? scene.getVideoPath() : null;
-                Path targetVideo = base.resolve("scene_" + scene.getSceneNo() + "_api_" + fingerprint.substring(0, 12) + ".mp4");
-                Path videoPath = usableMediaPath(reusable, 10 * 1024, targetVideo);
+                // 单镜头明确重生成，使用独立输出；失败时不会覆盖之前可用的视频。
+                Path targetVideo = base.resolve("scene_" + scene.getSceneNo() + "_api_" + fingerprint.substring(0, 12)
+                        + (singleScene ? "_" + java.util.UUID.randomUUID() : "") + ".mp4");
+                Path videoPath = singleScene ? null : usableMediaPath(reusable, 10 * 1024, targetVideo);
                 if (videoPath == null) {
                     videoPath = targetVideo;
                     update(job, JobProgress.mediaPercent(done, total, 0.4), providerLabel + " 正在生成分镜视频");
@@ -159,9 +173,20 @@ public class RealMediaGenerationService {
                 storyboardRepository.save(scene);
 
                 done++;
-                JobProgress.scene(job, done, total, "SCENE_READY");
+                JobProgress.scene(job, scenePosition, allScenes.size(), "SCENE_READY");
                 update(job, JobProgress.mediaPercent(done, total, 0),
                         providerLabel + " 图生视频完成 " + done + "/" + total);
+            }
+
+            if (singleScene) {
+                project.setUpdatedAt(LocalDateTime.now());
+                if (Boolean.TRUE.equals(project.getResultVideoReady())) project.setRenderOutdated(true);
+                projectRepository.save(project);
+                job.setStatus("COMPLETED"); job.setProgress(100);
+                job.setMessage("第 " + job.getCurrentScene() + " 个分镜视频已生成，请点击“更新成片”完成拼接");
+                job.setResultPath(scenes.get(0).getVideoPath());
+                jobRepository.save(job);
+                return;
             }
 
             JobProgress.scene(job, null, total, "MUSIC");
@@ -180,7 +205,7 @@ public class RealMediaGenerationService {
             String errorMessage = e.getMessage() == null
                     ? e.getClass().getSimpleName()
                     : e.getMessage();
-            job.setMessage("API 素材生成失败: " + abbreviate(errorMessage, 180));
+            job.setMessage((singleScene ? "当前分镜视频生成失败: " : "API 素材生成失败: ") + abbreviate(errorMessage, 180));
             job.setErrorMessage(errorMessage);
             jobRepository.save(job);
         }
@@ -193,7 +218,7 @@ public class RealMediaGenerationService {
         return value.substring(0, maxLength - 3) + "...";
     }
 
-    private Path resolveSceneImage(Project project, Storyboard scene, Path base, VideoOutputSettings output, int width, int height) throws Exception {
+    private Path resolveSceneImage(Project project, Storyboard scene, Path base, VideoOutputSettings output, int width, int height, boolean requireSavedImage) throws Exception {
         Path target = base.resolve("scene_" + scene.getSceneNo() + ".png");
         String sourcePath = scene.getImageSourcePath();
         Path selected = existingMediaPath(sourcePath == null || sourcePath.isBlank() ? scene.getImagePath() : sourcePath, 1024);
@@ -208,7 +233,7 @@ public class RealMediaGenerationService {
             log.info("分镜 {} 使用已选本地图片：{}", scene.getSceneNo(), selected);
             return target;
         }
-        if (scene.isImageUserSelected()) {
+        if (requireSavedImage || scene.isImageUserSelected()) {
             throw new IOException("分镜 " + scene.getSceneNo() + " 已选图片缺失或不可用，请重新选用素材库图片");
         }
 
@@ -233,6 +258,8 @@ public class RealMediaGenerationService {
             try {
                 ImageFrameWriter.write(source, target, width, height, output.fitMode());
                 scene.setImageSourcePath(source.toString());
+                scene.setImageOrigin("REAL");
+                scene.setSourceAssetKey("rag:" + relative);
                 assetCatalogService.markRagUsed(relative);
                 log.info("分镜 {} 从本地 RAG 素材库选图：{}", scene.getSceneNo(), relative);
                 return target;
@@ -289,7 +316,9 @@ public class RealMediaGenerationService {
         if (visual == null || visual.isBlank()) {
             visual = project.getTitle();
         }
-        return visual + "。" + sceneType + "，" + movement + "，" + VideoOutputSettings.from(project).framingPrompt()
+        String explicit = scene.getGenerationPrompt() == null ? "" : scene.getGenerationPrompt().trim();
+        String role = scene.getShotType() == null ? "正片" : scene.getShotType();
+        return (explicit.isBlank() ? "" : explicit + "\n") + "镜头类型：" + role + "。" + visual + "。" + sceneType + "，" + movement + "，" + VideoOutputSettings.from(project).framingPrompt()
                 + "，镜头运动自然，主体稳定，画面真实流畅，电影感，无文字，无水印。";
     }
 

@@ -18,8 +18,44 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ActiveProfiles("demo")
 @SpringBootTest(
 		webEnvironment = SpringBootTest.WebEnvironment.NONE,
-		properties = "spring.datasource.url=jdbc:h2:mem:contexttest;MODE=MySQL;DB_CLOSE_DELAY=-1")
+		properties = {
+			"spring.datasource.url=jdbc:h2:mem:contexttest;MODE=MySQL;DB_CLOSE_DELAY=-1",
+			"workbench.images.enabled=false", "workbench.asset-vector.enabled=false"
+		})
 class TravelVideoBackendApplicationTests {
+
+	@Test
+	void persistsSingleSceneTargetAndRecognizesQueuedJobs() {
+		var job = new com.example.travelvideo.entity.Job();
+		job.setProjectId(-71L); job.setJobType("WORKBENCH_SCENE_MEDIA"); job.setStoryboardId(-72L);
+		job.setStatus("QUEUED"); job.setCurrentScene(2); job.setTotalScenes(3);
+		jobRepository.saveAndFlush(job);
+		var saved = jobRepository.findById(job.getId()).orElseThrow();
+		assertEquals(-72L, saved.getStoryboardId()); assertEquals(2, saved.getCurrentScene());
+		assertTrue(jobRepository.existsByProjectIdAndStatusIn(-71L, List.of("QUEUED", "PENDING", "RUNNING")));
+		saved.setStatus("COMPLETED"); jobRepository.saveAndFlush(saved);
+		org.junit.jupiter.api.Assertions.assertFalse(jobRepository.existsByProjectIdAndStatusIn(
+				-71L, List.of("QUEUED", "PENDING", "RUNNING")));
+	}
+
+	@Test
+	void persistsExactDurationAndEnglishChoiceAcrossProjectReload() {
+		var request = new com.example.travelvideo.controller.WorkbenchController.WorkbenchCreateRequest();
+		request.setTitle("45 秒英文配音测试"); request.setCity("杭州"); request.setTheme("自然风光");
+		request.setDuration("45s"); request.setVoiceProvider("edge"); request.setVoiceLanguage("en");
+		request.setVideoProvider("local"); request.setGenerateScript(false);
+		var detail = workbenchController.createProject(request);
+		Long id = ((Number) detail.get("id")).longValue();
+		Project reloaded = projectRepository.findById(id).orElseThrow();
+		assertEquals("45s", reloaded.getDuration()); assertEquals("en", reloaded.getVoiceLanguage());
+		var returned = workbenchController.projectDetail(id);
+		assertEquals("45s", returned.get("duration")); assertEquals("en", returned.get("voiceLanguage"));
+		long before = projectRepository.count();
+		request.setDuration("40s");
+		org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+				() -> workbenchController.createProject(request));
+		assertEquals(before, projectRepository.count());
+	}
 
 	@Autowired
 	private com.example.travelvideo.controller.WorkbenchController workbenchController;
@@ -126,6 +162,7 @@ class TravelVideoBackendApplicationTests {
 		shot.setImagePath("data/projects/p7/scene_1.png");
 		shot.setImageUserSelected(true);
 		shot.setImageSourcePath("data/projects/p7/original.png");
+		shot.setImageOrigin("AI"); shot.setSourceAssetKey("19");
 		shot.setCameraMovement("缓慢推进");
 		Long id = storyboardRepository.saveAndFlush(shot).getId();
 
@@ -134,6 +171,33 @@ class TravelVideoBackendApplicationTests {
 		assertTrue(saved.isImageUserSelected());
 		assertEquals("data/projects/p7/original.png", saved.getImageSourcePath());
 		assertEquals("缓慢推进", saved.getCameraMovement());
+		assertEquals("AI", saved.getImageOrigin()); assertEquals("19", saved.getSourceAssetKey());
+		assertTrue(storyboardRepository.existsBySourceAssetKey("19"));
+	}
+
+	@Autowired private com.example.travelvideo.repository.ImageGenerationJobRepository imageJobs;
+	@Autowired private com.example.travelvideo.repository.ImageGenerationItemRepository imageItems;
+	@Autowired private com.example.travelvideo.repository.AssetRepository assets;
+	@Autowired private com.example.travelvideo.controller.WorkbenchImageController imageController;
+
+	@Test void persistsImageJobsAndProvenanceAndDisablesUnconfiguredGeneration() {
+		var options = imageController.options();
+		assertTrue(((java.util.List<java.util.Map<String, Object>>) options.get("providers")).stream()
+				.noneMatch(p -> Boolean.TRUE.equals(p.get("available"))));
+		long before = imageJobs.count();
+		org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> imageController.create(
+				new com.example.travelvideo.controller.WorkbenchImageController.Create("comfyui-text-to-image", "西湖", "", 1024, 1024, 1, 1L)));
+		assertEquals(before, imageJobs.count());
+		var job = new com.example.travelvideo.entity.ImageGenerationJob(); job.setProvider("fixture"); job.setPrompt("图片");
+		job.setWidth(64); job.setHeight(64); job.setTotal(1); job.setStatus("COMPLETED"); imageJobs.saveAndFlush(job);
+		var asset = new com.example.travelvideo.entity.Asset(); asset.setName("AI 图片"); asset.setType("image");
+		asset.setSourceType("generated"); asset.setImageOrigin("REAL"); asset.setGenerationJobId(job.getId());
+		asset.setDescription("提示词"); asset.setIndexStatus("PENDING"); assets.saveAndFlush(asset);
+		var item = new com.example.travelvideo.entity.ImageGenerationItem(); item.setJobId(job.getId());
+		item.setImageNo(1); item.setSeed(100L); item.setAssetId(asset.getId()); item.setStatus("COMPLETED"); imageItems.saveAndFlush(item);
+		assertEquals(asset.getId(), imageItems.findByJobIdOrderByImageNo(job.getId()).get(0).getAssetId());
+		assertEquals("AI", com.example.travelvideo.service.AssetProvenance.origin(assets.findById(asset.getId()).orElseThrow()));
+		assertEquals("COMPLETED", ((com.example.travelvideo.entity.ImageGenerationJob) imageController.detail(job.getId()).get("job")).getStatus());
 	}
 
 }

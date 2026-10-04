@@ -95,8 +95,8 @@ class RagService:
                 "material_name": meta.get("material_name", "未知"),
                 "scene_type": meta.get("scene_type", "未知"),
                 "content": doc,
-                "image_paths": meta.get("image_paths", []),
                 "score": float(scores[idx]),
+                "image_paths": meta.get("image_paths", []),
             })
 
         return results
@@ -107,15 +107,14 @@ class RagService:
         """
         queries = []
 
-        # 构建多角度检索查询
+        # 构建多角度检索查询（城市与景区不做关联：有景区只查景区，无景区才查城市）
         if scenic_spot:
             queries.append((f"{scenic_spot} {theme} 特色景点 历史文化", ""))
             queries.append((f"{scenic_spot} 景观特色 游览体验", "景区推荐"))
         else:
             queries.append((f"{city} {theme} 旅游特色", ""))
             queries.append((f"{city} 城市风貌 文化底蕴", "城市形象宣传"))
-
-        queries.append((f"{city} {theme} 非遗 民俗 传统", "非遗文化传播"))
+            queries.append((f"{city} {theme} 非遗 民俗 传统", "非遗文化传播"))
 
         if custom_materials:
             queries.append((custom_materials, ""))

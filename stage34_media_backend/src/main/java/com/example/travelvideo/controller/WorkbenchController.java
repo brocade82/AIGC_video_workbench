@@ -46,6 +46,7 @@ public class WorkbenchController {
     private final SafetyService safetyService;
     private final FfmpegLocatorService ffmpegLocatorService;
     private final WenlvAIProvider wenlvAIProvider;
+    private final Object generationSubmissionLock = new Object();
 
     public WorkbenchController(
             ProjectRepository projectRepository,
@@ -111,10 +112,11 @@ public class WorkbenchController {
         project.setTheme(WorkbenchThemePolicy.requireGeneratable(request.getTheme()));
         project.setTargetAudience(request.getTargetAudience());
         project.setVideoStyle(request.getVideoStyle());
-        project.setDuration(request.getDuration());
-        project.setVoiceProvider(mediaOptionsService.validateVoice(request.getVoiceProvider()));
-        project.setVideoProvider(mediaOptionsService.validateVideo(request.getVideoProvider()));
-        project.setMusicProvider(mediaOptionsService.validateMusic(request.getMusicProvider()));
+        project.setDuration(com.example.travelvideo.service.VideoDurationSettings.normalize(request.getDuration()));
+        project.setVoiceProvider(request.isScriptOnly() ? mediaOptionsService.scriptVoiceChoice(request.getVoiceProvider()) : mediaOptionsService.validateVoice(request.getVoiceProvider()));
+        project.setVoiceLanguage(request.isScriptOnly() ? VoiceLanguage.normalize(request.getVoiceLanguage()) : mediaOptionsService.validateVoiceLanguage(project.getVoiceProvider(), request.getVoiceLanguage()));
+        project.setVideoProvider(request.isScriptOnly() ? mediaOptionsService.scriptVideoChoice(request.getVideoProvider()) : mediaOptionsService.validateVideo(request.getVideoProvider()));
+        project.setMusicProvider(request.isScriptOnly() ? mediaOptionsService.scriptMusicChoice(request.getMusicProvider()) : mediaOptionsService.validateMusic(request.getMusicProvider()));
         project.setMusicPrompt(emptyToNull(request.getMusicPrompt()));
         project.setCustomMaterials(request.getCustomMaterials());
         project.setSelectedAssetIds(new ArrayList<>(selectedAssetIds));
@@ -155,15 +157,15 @@ public class WorkbenchController {
     @PostMapping("/storyboards/{storyboardId}/replacement")
     public void replaceStoryboardMedia(@PathVariable Long storyboardId) {
         throw new ResponseStatusException(HttpStatus.CONFLICT,
-                "直接上传替换已关闭；请先上传素材库并审核，再按素材 ID 替换");
+                "直接上传替换已关闭；请先上传到素材库，再按素材 ID 替换");
     }
 
     @PostMapping("/storyboards/{storyboardId}/asset")
-    public Map<String, Object> useAuthorizedAsset(@PathVariable Long storyboardId,
+    public Map<String, Object> useStoryboardAsset(@PathVariable Long storyboardId,
                                                     @RequestBody Map<String, Long> body) throws Exception {
         Long assetId = body.get("assetId");
         if (assetId == null) throw new IllegalArgumentException("缺少素材 ID");
-        return projectService.replaceStoryboardWithAuthorizedAsset(storyboardId, assetId);
+        return projectService.replaceStoryboardWithAsset(storyboardId, assetId);
     }
 
     @PutMapping("/projects/{projectId}/storyboards")
@@ -191,37 +193,75 @@ public class WorkbenchController {
         return projectService.replaceStoryboardImage(storyboardId, relative);
     }
 
+    @PostMapping("/storyboards/{storyboardId}/candidate-image")
+    public Map<String, Object> selectCandidateImage(@PathVariable Long storyboardId,
+                                                   @RequestBody Map<String, Integer> body) {
+        if (body.get("index") == null) throw new IllegalArgumentException("请选择候选图片");
+        return projectService.selectCandidateImage(storyboardId, body.get("index"));
+    }
+
     @PostMapping("/projects/{projectId}/generate-media")
     public Job generateMedia(@PathVariable Long projectId) {
-        projectService.requireSafeProject(projectId);
-        Project project = projectRepository.findById(projectId)
-                .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
-        assetCatalogService.requireAuthorizedImages(project.getSelectedAssetIds());
-        mediaOptionsService.voiceForProject(project);
-        String videoProvider = mediaOptionsService.videoForProject(project);
-        mediaOptionsService.musicForProject(project);
-        Job job = newJob(projectId, "WORKBENCH_MEDIA");
-        jobRepository.save(job);
-        if (mediaOptionsService.isGeneratedVideo(videoProvider)) {
-            realMediaGenerationService.generateFullMedia(projectId, job.getId(), videoProvider);
-        } else {
-            mediaGenerationService.generateForProject(projectId, job.getId());
+        synchronized (generationSubmissionLock) {
+            projectService.requireIdleProject(projectId);
+            projectService.requireSafeProject(projectId);
+            Project project = projectRepository.findById(projectId)
+                    .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
+            assetCatalogService.requireAuthorizedImages(project.getSelectedAssetIds());
+            mediaOptionsService.voiceForProject(project);
+            String videoProvider = mediaOptionsService.videoForProject(project);
+            mediaOptionsService.musicForProject(project);
+            Job job = newJob(projectId, "WORKBENCH_MEDIA");
+            jobRepository.saveAndFlush(job);
+            if (mediaOptionsService.isGeneratedVideo(videoProvider)) {
+                realMediaGenerationService.generateFullMedia(projectId, job.getId(), videoProvider);
+            } else {
+                mediaGenerationService.generateForProject(projectId, job.getId());
+            }
+            return job;
         }
-        return job;
+    }
+
+    @PostMapping("/storyboards/{storyboardId}/generate-video")
+    public Job generateStoryboardVideo(@PathVariable Long storyboardId) {
+        synchronized (generationSubmissionLock) {
+            Storyboard shot = projectService.requireStoryboard(storyboardId);
+            Long projectId = shot.getProject().getId();
+            projectService.requireIdleProject(projectId);
+            projectService.requireSafeProject(projectId);
+            Project project = projectRepository.findById(projectId)
+                    .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
+            String videoProvider = mediaOptionsService.videoForProject(project);
+            if (!mediaOptionsService.isGeneratedVideo(videoProvider)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "当前项目使用图片合成，请点击“更新成片”；单镜头视频需要图生视频服务");
+            }
+            mediaOptionsService.voiceForProject(project);
+            Job job = newJob(projectId, "WORKBENCH_SCENE_MEDIA");
+            job.setStoryboardId(storyboardId);
+            job.setCurrentScene(shot.getSceneNo());
+            job.setScenePhase("IMAGE");
+            job.setMessage("等待生成第 " + shot.getSceneNo() + " 个分镜视频");
+            jobRepository.saveAndFlush(job);
+            realMediaGenerationService.generateStoryboardMedia(projectId, storyboardId, job.getId(), videoProvider);
+            return job;
+        }
     }
 
     @PostMapping("/projects/{projectId}/render")
     public Job render(@PathVariable Long projectId) {
-        projectService.requireSafeProject(projectId);
-        Project project = projectRepository.findById(projectId)
-                .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
-        projectService.requireExistingMedia(projectId,
-                mediaOptionsService.isGeneratedVideo(project.getVideoProvider()));
-        musicService.requireExisting(project);
-        Job job = newJob(projectId, "WORKBENCH_VIDEO_RENDER");
-        jobRepository.save(job);
-        videoService.render(projectId, job.getId());
-        return job;
+        synchronized (generationSubmissionLock) {
+            projectService.requireIdleProject(projectId);
+            projectService.requireSafeProject(projectId);
+            Project project = projectRepository.findById(projectId)
+                    .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
+            projectService.requireExistingMedia(projectId,
+                    mediaOptionsService.isGeneratedVideo(project.getVideoProvider()));
+            musicService.requireExisting(project);
+            Job job = newJob(projectId, "WORKBENCH_VIDEO_RENDER");
+            jobRepository.saveAndFlush(job);
+            videoService.render(projectId, job.getId());
+            return job;
+        }
     }
 
     @GetMapping("/jobs/{jobId}")
@@ -341,7 +381,7 @@ public class WorkbenchController {
         data.put("themes", WorkbenchThemePolicy.AVAILABLE_THEMES);
         data.put("targetAudiences", List.of("年轻人", "家庭亲子", "老年人", "游客", "商务"));
         data.put("videoStyles", List.of("大气磅礴", "唯美抒情", "活泼快剪", "纪实人文", "科技感"));
-        data.put("durations", List.of("15s", "30s", "60s", "90s", "3min"));
+        data.put("durations", com.example.travelvideo.service.VideoDurationSettings.choices());
         Map<String, Object> result = new HashMap<>();
         result.put("code", 0);
         result.put("data", data);
@@ -379,6 +419,7 @@ public class WorkbenchController {
         private String videoStyle;
         private String duration;
         private String voiceProvider;
+        private String voiceLanguage;
         private String videoProvider;
         private String aspectRatio;
         private String outputResolution;
@@ -389,6 +430,7 @@ public class WorkbenchController {
         private List<Long> selectedAssetIds = new ArrayList<>();
         private String description;
         private boolean generateScript = true;
+        private boolean scriptOnly;
         private List<Map<String, Object>> storyboards = new ArrayList<>();
     }
 }

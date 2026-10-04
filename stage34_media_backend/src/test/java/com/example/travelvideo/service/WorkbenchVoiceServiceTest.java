@@ -16,6 +16,27 @@ import static org.mockito.Mockito.when;
 
 class WorkbenchVoiceServiceTest {
     @Test
+    void englishIsPassedToSelectedProviderAndHasItsOwnCacheFile() throws Exception {
+        var options = mock(WorkbenchMediaOptionsService.class);
+        var edge = mock(EdgeTtsAudioProvider.class);
+        var xfyun = mock(XfyunTtsAudioProvider.class);
+        var service = new WorkbenchVoiceService(options, edge, xfyun);
+        var project = new Project(); project.setVoiceLanguage("en");
+        when(options.voiceForProject(project)).thenReturn("edge");
+        Path base = Path.of("data/projects/p1").toAbsolutePath();
+        Path output = service.generatedPath(project, base, 1);
+        assertEquals("scene_1_voice_en.mp3", output.getFileName().toString());
+        assertTrue(service.isOtherGeneratedVoice(base.resolve("scene_1_voice.mp3"), output, 1));
+        assertFalse(service.isOtherGeneratedVoice(base.resolve("scene_1_custom_voice_test.wav"), output, 1));
+        service.generateVoice(project, "Welcome to Zhejiang.", "温暖", output.toString(), 6.0);
+        verify(edge).generateVoice("Welcome to Zhejiang.", "温暖", output.toString(), 6.0, "en");
+        when(options.voiceForProject(project)).thenReturn("xfyun");
+        Path xfyunPath = service.generatedPath(project, base, 1);
+        assertEquals("scene_1_voice_xfyun_en.wav", xfyunPath.getFileName().toString());
+        service.generateVoice(project, "Welcome to Zhejiang.", "温暖", xfyunPath.toString(), 6.0);
+        verify(xfyun).generateVoice("Welcome to Zhejiang.", xfyunPath.toString(), "en");
+    }
+    @Test
     void selectedProjectProviderControlsActualSynthesisAndCachePath() throws Exception {
         WorkbenchMediaOptionsService options = mock(WorkbenchMediaOptionsService.class);
         EdgeTtsAudioProvider edge = mock(EdgeTtsAudioProvider.class);

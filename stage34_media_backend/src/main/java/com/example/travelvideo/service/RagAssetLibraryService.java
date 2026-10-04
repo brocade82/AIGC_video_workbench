@@ -24,6 +24,7 @@ import java.util.stream.Stream;
 public class RagAssetLibraryService {
 
     private final Path assetRoot;
+    public Path getAssetRoot() { return assetRoot; }
 
     public RagAssetLibraryService(@Value("${workbench.rag-assets-dir:../stage2_text_engine/zj_wenlv_rag/assets/img}") String dir) {
         this.assetRoot = Paths.get(dir).toAbsolutePath().normalize();
@@ -42,6 +43,7 @@ public class RagAssetLibraryService {
 
     private List<Map<String, Object>> scan(String category, String scenic, String query) {
         List<Map<String, Object>> result = new ArrayList<>();
+        Map<String, Map<String, Object>> metadata = readImageMetadata();
         if (!Files.isDirectory(assetRoot)) {
             return result;
         }
@@ -75,11 +77,34 @@ public class RagAssetLibraryService {
                         item.put("category", cat);
                         item.put("scenic", name);
                         item.put("fileName", fileName);
+                        Map<String, Object> source = metadata.getOrDefault(relText, Map.of());
+                        item.put("description", source.isEmpty() ? cat + " " + name + " " + fileName
+                                : source.getOrDefault("query", "") + " " + source.getOrDefault("alt", ""));
+                        item.put("sourceUrl", source.getOrDefault("url", ""));
                         result.add(item);
                     });
         } catch (IOException e) {
             log.warn("扫描 RAG 素材失败: {}", e.getMessage());
         }
+        return result;
+    }
+
+    private Map<String, Map<String, Object>> readImageMetadata() {
+        Map<String, Map<String, Object>> result = new HashMap<>();
+        Path file = assetRoot.resolveSibling("pexels_meta.jsonl");
+        if (!Files.isRegularFile(file)) return result;
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        try (var lines = Files.lines(file)) {
+            lines.filter(line -> !line.isBlank()).forEach(line -> {
+                try {
+                    Map<String, Object> record = mapper.readValue(line,
+                            new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+                    String path = String.valueOf(record.getOrDefault("local_path", "")).replace('\\', '/');
+                    if (path.startsWith("img/")) path = path.substring(4);
+                    if (!path.isBlank()) result.put(path, record);
+                } catch (Exception ignored) { /* 单条无效元数据不影响素材列表。 */ }
+            });
+        } catch (IOException e) { log.warn("图片描述元数据读取失败: {}", e.getMessage()); }
         return result;
     }
 
