@@ -41,6 +41,12 @@ public class RealMediaGenerationService {
     private final ProjectRepository projectRepository;
     private final StoryboardRepository storyboardRepository;
     private final WorkbenchMusicService musicService;
+    private final FfmpegLocatorService ffmpegLocatorService;
+    private final FfmpegMediaProbeService mediaProbeService;
+    private final NarrationPreflightService narrationPreflightService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private GenerationArchiveService generationArchive;
 
     public RealMediaGenerationService(
             MiniMaxImageToVideoProvider imageToVideoProvider,
@@ -53,7 +59,10 @@ public class RealMediaGenerationService {
             JobRepository jobRepository,
             ProjectRepository projectRepository,
             StoryboardRepository storyboardRepository,
-            WorkbenchMusicService musicService) {
+            WorkbenchMusicService musicService,
+            FfmpegLocatorService ffmpegLocatorService,
+            FfmpegMediaProbeService mediaProbeService,
+            NarrationPreflightService narrationPreflightService) {
         this.imageToVideoProvider = imageToVideoProvider;
         this.comfyUiImageToVideoProvider = comfyUiImageToVideoProvider;
         this.voiceService = voiceService;
@@ -65,6 +74,9 @@ public class RealMediaGenerationService {
         this.projectRepository = projectRepository;
         this.storyboardRepository = storyboardRepository;
         this.musicService = musicService;
+        this.ffmpegLocatorService = ffmpegLocatorService;
+        this.mediaProbeService = mediaProbeService;
+        this.narrationPreflightService = narrationPreflightService;
     }
 
     @Async
@@ -103,25 +115,29 @@ public class RealMediaGenerationService {
             VideoOutputSettings output = VideoOutputSettings.from(project);
             VideoOutputSettings apiFrame = new VideoOutputSettings(output.aspectRatio(), "720P", output.fitMode());
             int frameWidth = apiFrame.width(), frameHeight = apiFrame.height();
-            if (WorkbenchMediaOptionsService.COMFYUI_CLOUD.equals(videoProvider)
-                    || WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW.equals(videoProvider)) {
-                var size = comfyUiImageToVideoProvider.dimensionsFor(output.aspectRatio(),
+            boolean comfyVideo = isComfyVideo(videoProvider);
+            String ffmpeg = comfyVideo ? ffmpegLocatorService.findFfmpeg() : null;
+            if (comfyVideo) {
+                if (ffmpeg == null) throw new IOException("FFmpeg 不可用，无法校验 ComfyUI 视频分辨率");
+                var size = comfyUiImageToVideoProvider.dimensionsFor(output,
                         WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW.equals(videoProvider));
                 frameWidth = size.width(); frameHeight = size.height();
             }
             int total = scenes.size();
             int done = 0;
+            Map<Storyboard, Path> preparedImages = new java.util.LinkedHashMap<>();
             for (Storyboard scene : scenes) {
                 int scenePosition = allScenes.indexOf(scene) + 1;
                 JobProgress.scene(job, scenePosition, allScenes.size(), "IMAGE");
-                update(job, JobProgress.mediaPercent(done, total, 0), "正在准备分镜图片");
+                update(job, 5 + (int) (20.0 * done / total), "正在准备分镜图片");
                 scene.setImageUserSelected(StoryboardImageSelection.isUserSelected(scene));
                 Path imagePath = resolveSceneImage(project, scene, base, output, frameWidth, frameHeight, singleScene);
                 fileValidationService.validateImageFile(imagePath.toString());
                 scene.setImagePath(imagePath.toString());
+                preparedImages.put(scene, imagePath);
                 storyboardRepository.save(scene);
                 JobProgress.scene(job, scenePosition, allScenes.size(), "VOICE");
-                update(job, JobProgress.mediaPercent(done, total, 0.2), "正在准备 " + voiceService.label(project) + " 配音");
+                update(job, 5 + (int) (20.0 * (done + 0.4) / total), "正在准备 " + voiceService.label(project) + " 配音");
 
                 String narration = VoiceLanguage.textFor(project, scene);
                 String emotion = scene.getEmotion();
@@ -135,46 +151,83 @@ public class RealMediaGenerationService {
                 }
                 Path voicePath = existingVoice == null ? null
                         : usableMediaPath(existingVoice.toString(), 1024, expectedVoice);
-                if (voicePath == null) {
-                    voicePath = expectedVoice;
-                    voiceService.generateVoice(project, narration, emotion, voicePath.toString(),
-                            scene.getDuration() == null ? null : scene.getDuration().doubleValue());
+                try (var trace = GenerationInputRecorder.open(generationArchive, projectId, scene.getId(),
+                        scene.getSceneNo(), jobId, "VOICE", project.getVoiceProvider(),
+                        Map.of("text", narration, "emotion", emotion, "language", VoiceLanguage.forProject(project)))) {
+                    if (voicePath == null) {
+                        voicePath = expectedVoice;
+                        voiceService.generateVoice(project, narration, emotion, voicePath.toString(),
+                                scene.getDuration() == null ? null : scene.getDuration().doubleValue());
+                        fileValidationService.validateAudioFile(voicePath.toString());
+                        trace.complete(voicePath.toString());
+                    } else {
+                        fileValidationService.validateAudioFile(voicePath.toString());
+                        trace.reused(voicePath.toString());
+                    }
                 }
-                fileValidationService.validateAudioFile(voicePath.toString());
                 scene.setVoicePath(voicePath.toString());
                 storyboardRepository.save(scene);
+                done++;
+            }
+
+            JobProgress.scene(job, null, allScenes.size(), "TIMING");
+            update(job, 25, "正在检查实际配音时长并协调镜头预算");
+            narrationPreflightService.check(project, scenes, !singleScene);
+            done = 0;
+            for (Storyboard scene : scenes) {
+                int scenePosition = allScenes.indexOf(scene) + 1;
+                Path imagePath = preparedImages.get(scene);
                 JobProgress.scene(job, scenePosition, allScenes.size(), "VIDEO");
-                update(job, JobProgress.mediaPercent(done, total, 0.4), "正在检查已有分镜视频");
+                update(job, 25 + (int) (55.0 * done / total), "正在检查已有分镜视频");
 
                 String fingerprint = videoFingerprint(project, videoProvider, output, scene, imagePath, frameWidth, frameHeight);
-                boolean legacy = scene.getVideoFingerprint() == null && output.legacyFraming();
+                // 片头片尾的设计规则已更新，不复用没有规则指纹的旧素材。
+                boolean legacy = scene.getVideoFingerprint() == null && output.legacyFraming()
+                        && VideoGenerationSettings.from(project).isDefault()
+                        && !TitleCardPromptPolicy.isTitleCard(scene.getShotType());
                 String reusable = legacy || fingerprint.equals(scene.getVideoFingerprint()) ? scene.getVideoPath() : null;
+                if (comfyVideo && !matchesOutput(existingMediaPath(reusable, 10 * 1024), output, ffmpeg)) reusable = null;
                 // 单镜头明确重生成，使用独立输出；失败时不会覆盖之前可用的视频。
                 Path targetVideo = base.resolve("scene_" + scene.getSceneNo() + "_api_" + fingerprint.substring(0, 12)
                         + (singleScene ? "_" + java.util.UUID.randomUUID() : "") + ".mp4");
                 Path videoPath = singleScene ? null : usableMediaPath(reusable, 10 * 1024, targetVideo);
-                if (videoPath == null) {
+                try (var trace = GenerationInputRecorder.open(generationArchive, projectId, scene.getId(),
+                        scene.getSceneNo(), jobId, "VIDEO", videoProvider,
+                        videoBasis(project, scene, imagePath, fingerprint))) {
+                  if (videoPath == null) {
                     videoPath = targetVideo;
-                    update(job, JobProgress.mediaPercent(done, total, 0.4), providerLabel + " 正在生成分镜视频");
+                    update(job, 25 + (int) (55.0 * done / total), providerLabel + " 正在生成分镜视频"
+                            + (comfyVideo ? "（" + output.canvasSize() + "）" : ""));
                     if (WorkbenchMediaOptionsService.MINIMAX.equals(videoProvider)) {
                         imageToVideoProvider.generate(imagePath, buildVideoPrompt(project, scene),
                                 scene.getDuration(), videoPath);
                     } else if (WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW.equals(videoProvider)) {
-                        comfyUiImageToVideoProvider.generateNew(
-                                imagePath, buildVideoPrompt(project, scene), scene.getDuration(), videoPath, output.aspectRatio());
+                        if (VideoGenerationSettings.from(project).isDefault()) {
+                            comfyUiImageToVideoProvider.generateNew(imagePath, buildVideoPrompt(project, scene), scene.getDuration(), videoPath, output);
+                        } else comfyUiImageToVideoProvider.generateConfigured(imagePath, buildVideoPrompt(project, scene), scene.getDuration(), videoPath,
+                                output, true, VideoGenerationSettings.from(project));
                     } else {
-                        comfyUiImageToVideoProvider.generate(
-                                imagePath, buildVideoPrompt(project, scene), scene.getDuration(), videoPath, output.aspectRatio());
+                        if (VideoGenerationSettings.from(project).isDefault()) {
+                            comfyUiImageToVideoProvider.generate(imagePath, buildVideoPrompt(project, scene), scene.getDuration(), videoPath, output);
+                        } else comfyUiImageToVideoProvider.generateConfigured(imagePath, buildVideoPrompt(project, scene), scene.getDuration(), videoPath,
+                                output, false, VideoGenerationSettings.from(project));
                     }
+                    fileValidationService.validateVideoFile(videoPath.toString());
+                    if (comfyVideo) requireOutput(videoPath, output, ffmpeg);
+                    trace.complete(videoPath.toString());
+                  } else {
+                    fileValidationService.validateVideoFile(videoPath.toString());
+                    if (comfyVideo) requireOutput(videoPath, output, ffmpeg);
+                    trace.reused(videoPath.toString());
+                  }
                 }
-                fileValidationService.validateVideoFile(videoPath.toString());
                 scene.setVideoPath(videoPath.toString());
                 scene.setVideoFingerprint(fingerprint);
                 storyboardRepository.save(scene);
 
                 done++;
                 JobProgress.scene(job, scenePosition, allScenes.size(), "SCENE_READY");
-                update(job, JobProgress.mediaPercent(done, total, 0),
+                update(job, 25 + (int) (55.0 * done / total),
                         providerLabel + " 图生视频完成 " + done + "/" + total);
             }
 
@@ -191,7 +244,7 @@ public class RealMediaGenerationService {
 
             JobProgress.scene(job, null, total, "MUSIC");
             update(job, 80, "准备项目背景音乐");
-            musicService.prepare(project, scenes, base);
+            musicService.prepare(project, scenes, base, jobId);
             project.setStatus("MEDIA_READY");
             project.setUpdatedAt(LocalDateTime.now());
             projectRepository.save(project);
@@ -275,6 +328,10 @@ public class RealMediaGenerationService {
         var digest = java.security.MessageDigest.getInstance("SHA-256");
         String spec = provider + "|" + output.aspectRatio() + "|" + output.fitMode() + "|" + width + "x" + height
                 + "|" + scene.getDuration() + "|" + buildVideoPrompt(project, scene);
+        if (isComfyVideo(provider)) spec += "|comfy-native-output-v1|" + output.canvasSize();
+        if (isComfyVideo(provider) && !VideoGenerationSettings.from(project).isDefault())
+            spec += "|technical-v1|" + VideoGenerationSettings.from(project);
+        if (TitleCardPromptPolicy.isTitleCard(scene.getShotType())) spec += "|" + TitleCardPromptPolicy.CACHE_VERSION;
         digest.update(spec.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         digest.update(Files.readAllBytes(frame));
         return java.util.HexFormat.of().formatHex(digest.digest());
@@ -285,6 +342,30 @@ public class RealMediaGenerationService {
         Path original = Paths.get(value).toAbsolutePath().normalize();
         if (!Files.isRegularFile(original) || Files.size(original) < minBytes) return null;
         return original;
+    }
+
+    private boolean isComfyVideo(String provider) {
+        return WorkbenchMediaOptionsService.COMFYUI_CLOUD.equals(provider)
+                || WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW.equals(provider);
+    }
+
+    private boolean matchesOutput(Path video, VideoOutputSettings output, String ffmpeg) {
+        if (video == null) return false;
+        try {
+            requireOutput(video, output, ffmpeg);
+            return true;
+        } catch (IOException e) {
+            log.info("已有 ComfyUI 片段需要重新生成：{}", e.getMessage());
+            return false;
+        }
+    }
+
+    private void requireOutput(Path video, VideoOutputSettings output, String ffmpeg) throws IOException {
+        var info = mediaProbeService.probe(ffmpeg, video);
+        if (!info.hasVideo() || info.width() != output.width() || info.height() != output.height()) {
+            throw new IOException("ComfyUI 视频分辨率不符：要求 " + output.canvasSize() + "，实际 "
+                    + info.width() + "x" + info.height() + "；请检查云端工作流尺寸，不能用低分辨率片段代替所选画质");
+        }
     }
 
     private Path usableMediaPath(String value, long minBytes, Path localTarget) throws Exception {
@@ -309,7 +390,37 @@ public class RealMediaGenerationService {
         return copywriting + " " + visualPrompt;
     }
 
+    private Map<String, Object> videoBasis(Project project, Storyboard scene, Path imagePath, String fingerprint) {
+        Map<String, Object> basis = new java.util.LinkedHashMap<>();
+        basis.put("generationPrompt", scene.getGenerationPrompt());
+        basis.put("visualDescription", scene.getVisualPrompt());
+        basis.put("cameraMovement", scene.getCameraMovement());
+        basis.put("imagePath", imagePath.toString());
+        basis.put("imageSourcePath", scene.getImageSourcePath());
+        basis.put("sourceAssetKey", scene.getSourceAssetKey());
+        basis.put("imageOrigin", scene.getImageOrigin());
+        basis.put("videoFingerprint", fingerprint);
+        basis.put("output", VideoOutputSettings.from(project));
+        basis.put("technical", VideoGenerationSettings.from(project));
+        return basis;
+    }
+
     private String buildVideoPrompt(Project project, Storyboard scene) {
+        if (TitleCardPromptPolicy.isTitleCard(scene.getShotType())) {
+            String sceneType = TitleCardPromptPolicy.cleanCardDescription(scene.getSceneType());
+            String movement = TitleCardPromptPolicy.cleanCardDescription(scene.getCameraMovement());
+            String title = scene.getCopywriting();
+            if (title == null || title.isBlank()) title = scene.getNarration();
+            if (title == null || title.isBlank()) title = project.getTitle();
+            // 合并后统一校正引用的主标题，避免中文画面描述保留另一组旧标题。
+            String description = (scene.getGenerationPrompt() == null ? "" : scene.getGenerationPrompt())
+                    + "\n" + (scene.getVisualPrompt() == null ? "" : scene.getVisualPrompt());
+            return TitleCardPromptPolicy.generationPrompt(description, scene.getShotType(), title)
+                    + "\n" + sceneType + "，" + movement + "，"
+                    + VideoOutputSettings.from(project).framingPrompt()
+                    + "，镜头运动自然，主体稳定，电影感，大幅毛笔书法主标题与景物协调构图，字色与背景对比清晰，"
+                    + "长标题保持大字分行排版，只呈现一组主标题，底边干净。";
+        }
         String visual = scene.getVisualPrompt();
         String sceneType = scene.getSceneType() == null ? "中景" : scene.getSceneType();
         String movement = scene.getCameraMovement() == null || scene.getCameraMovement().isBlank() ? "自然运镜" : scene.getCameraMovement();

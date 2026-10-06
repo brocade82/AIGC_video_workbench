@@ -15,11 +15,22 @@ import os
 import sys
 import argparse
 import subprocess
+from pathlib import Path
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 os.chdir(PROJECT_ROOT)
 sys.path.insert(0, PROJECT_ROOT)
 from backend.config import LLM_CONFIG
+from backend.service_guard import stage2_service_guard, Stage2AlreadyRunning
+
+
+def configure_console():
+    # 启动器重定向或 Windows 终端下，中文输出也立即可见；子进程沿用 UTF-8。
+    os.environ['PYTHONUTF8'] = '1'
+    os.environ['PYTHONUNBUFFERED'] = '1'
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace', line_buffering=True)
 
 
 def check_env():
@@ -68,7 +79,9 @@ def main():
     parser.add_argument("--port", type=int, default=8080, help="服务端口 (默认8080)")
     parser.add_argument("--host", default="0.0.0.0", help="绑定地址")
     parser.add_argument("--rebuild", action="store_true", help="启动前重建向量库")
-    parser.add_argument("--no-reload", action="store_true", help="禁用热重载")
+    reload_args = parser.add_mutually_exclusive_group()
+    reload_args.add_argument("--reload", action="store_true", help="开发模式：启用热重载")
+    reload_args.add_argument("--no-reload", action="store_true", help="禁用热重载（默认，兼容一键启动）")
     args = parser.parse_args()
 
     print("=" * 60)
@@ -94,17 +107,28 @@ def main():
     print(f"  启动服务: http://{args.host}:{args.port}")
     print(f"  API 文档: http://{args.host}:{args.port}/docs")
     print(f"  前端页面: http://{args.host}:{args.port}/")
+    print('  实时进度: 当前窗口（收到请求后显示步骤、等待、重试与完成）')
+    print('  日志副本: ' + str(Path(PROJECT_ROOT).parent / 'logs' / 'stage2.progress.log'))
+    print('  运行模式: ' + ('开发热重载' if args.reload else '稳定运行（不因文件修改重启）'))
     print("=" * 60)
     print()
 
     import uvicorn
-    uvicorn.run(
-        "backend.main:app",
-        host=args.host,
-        port=args.port,
-        reload=not args.no_reload,
-    )
+    try:
+        with stage2_service_guard(args.host, args.port, Path(PROJECT_ROOT).parent / 'logs' / 'stage2-runtime'):
+            uvicorn.run(
+                "backend.main:app",
+                host=args.host,
+                port=args.port,
+                reload=args.reload,
+                log_level='info',
+                access_log=True,
+            )
+    except Stage2AlreadyRunning as error:
+        print('[启动失败] ' + str(error), file=sys.stderr, flush=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
+    configure_console()
     main()

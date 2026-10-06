@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { fetchAssetCatalog, fetchMediaOptions, fetchSystemStatus } from '@/api/modules'
 import { http } from '@/api/http'
 import type { MediaOptions, MediaProviderOption } from '@/types'
+import { providerStatusLabel } from '@/utils/mediaProvider'
 
 type Status = Awaited<ReturnType<typeof fetchSystemStatus>>
 const status = ref<Status | null>(null)
@@ -52,7 +53,7 @@ function label(list: MediaProviderOption[] | undefined, id: string | undefined) 
 
     <section class="band">
       <div class="band-title">
-        <div><h2>服务接入状态</h2><p class="sub">生成服务在后端配置；这里仅显示可用选项，不保存密钥</p></div>
+        <div><h2>服务接入状态</h2><p class="sub">查看已接入及待接入的配音、视频与背景音乐服务</p></div>
       </div>
       <div class="provider-grid" v-if="options">
         <div v-for="group in [
@@ -63,8 +64,8 @@ function label(list: MediaProviderOption[] | undefined, id: string | undefined) 
           <h3>{{ group.title }}</h3>
           <p class="muted">默认：{{ label(group.items, group.selected) }}</p>
           <div v-for="item in group.items" :key="item.id" class="provider-row">
-            <span>{{ item.label }}</span>
-            <el-tag :type="item.available ? 'success' : 'info'" size="small">{{ item.available ? '可用' : '未接入' }}</el-tag>
+            <div class="provider-detail"><span>{{ item.label }}</span><small>{{ item.description }}</small></div>
+            <el-tag :type="item.available ? 'success' : item.status === 'pending' ? 'info' : 'warning'" size="small">{{ providerStatusLabel(item) }}</el-tag>
           </div>
         </div>
       </div>
@@ -100,5 +101,7 @@ function label(list: MediaProviderOption[] | undefined, id: string | undefined) 
 .provider-group h3 { margin: 0 0 8px; }
 .provider-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid var(--line); }
 .provider-row:last-child { border-bottom: 0; }
+.provider-detail { display: flex; flex-direction: column; gap: 4px; padding-right: 8px; }
+.provider-detail small { color: var(--text-secondary, #6b7a80); }
 .note { margin-top: 14px; }
 </style>

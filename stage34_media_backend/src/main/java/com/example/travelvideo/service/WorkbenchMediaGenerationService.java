@@ -27,6 +27,8 @@ import java.util.Map;
 @Service
 @Slf4j
 public class WorkbenchMediaGenerationService {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private GenerationArchiveService generationArchive;
 
     private final ProjectRepository projectRepository;
     private final StoryboardRepository storyboardRepository;
@@ -137,13 +139,19 @@ public class WorkbenchMediaGenerationService {
                     existingVoice = null;
                 }
                 Path voicePath;
+                try (var trace = GenerationInputRecorder.open(generationArchive, projectId, scene.getId(),
+                        scene.getSceneNo(), jobId, "VOICE", project.getVoiceProvider(),
+                        java.util.Map.of("text", narration, "emotion", emotion, "language", VoiceLanguage.forProject(project)))) {
                 if (existingVoice != null) {
                     voicePath = existingVoice;
                     log.info("保留分镜 {} 已替换配音: {}", scene.getSceneNo(), voicePath);
+                    trace.reused(voicePath.toString());
                 } else {
                     voicePath = expectedVoice;
                     voiceService.generateVoice(project, narration, emotion, voicePath.toString(),
                             scene.getDuration() == null ? null : scene.getDuration().doubleValue());
+                    trace.complete(voicePath.toString());
+                }
                 }
 
                 scene.setImagePath(imagePath.toString());
@@ -161,7 +169,7 @@ public class WorkbenchMediaGenerationService {
             JobProgress.scene(job, null, scenes.size(), "MUSIC");
             job.setMessage("准备项目背景音乐");
             jobRepository.save(job);
-            musicService.prepare(project, scenes, base);
+            musicService.prepare(project, scenes, base, jobId);
             project.setStatus("MEDIA_READY");
             project.setUpdatedAt(LocalDateTime.now());
             projectRepository.save(project);

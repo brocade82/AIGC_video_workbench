@@ -13,6 +13,15 @@ import java.util.List;
 @Data
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class GenerateResponseDto {
+    @JsonProperty("generation_mode")
+    private String generationMode = "full";
+
+    @JsonProperty("content_plan")
+    private com.fasterxml.jackson.databind.JsonNode contentPlan;
+
+    /** Full wire response, retained before DTO mapping can discard unknown fields. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String rawResponseJson;
 
     /**
      * 视频标题
@@ -99,6 +108,9 @@ public class GenerateResponseDto {
         /** 数值型镜头时长；新接口优先使用。 */
         @JsonProperty("duration_seconds")
         private Double durationSeconds;
+
+        @JsonProperty("timing_warning")
+        private String timingWarning;
 
         /**
          * 景别：远景/全景/中景/近景/特写

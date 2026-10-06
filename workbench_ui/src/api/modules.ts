@@ -1,5 +1,34 @@
 import { http } from './http'
-import type { MediaJob, MediaOptions, Stage2Material } from '@/types'
+import type { GenerationRecord, MediaJob, MediaOptions, Stage2Material } from '@/types'
+
+export async function fetchGenerationRecords(projectId: number, storyboardId?: string, kind?: string) {
+  return (await http.get<GenerationRecord[]>(`/workbench/projects/${projectId}/generation-records`, {
+    params: { storyboardId, kind }
+  })).data
+}
+
+export async function fetchGenerationRecord(projectId: number, recordId: string) {
+  return (await http.get<GenerationRecord>(`/workbench/projects/${projectId}/generation-records/${encodeURIComponent(recordId)}`)).data
+}
+
+export async function fetchProjectExport(projectId: number, includeRecords = false) {
+  return (await http.get<Record<string, any>>(`/workbench/projects/${projectId}/export-data`, {
+    params: { includeRecords }, timeout: 120000
+  })).data
+}
+
+export async function saveProjectContent(projectId: number, body: { title: string; contentPlan: Record<string, unknown>; copywriting: string; originalRequirements: string }) {
+  return (await http.put(`/workbench/projects/${projectId}/content`, body)).data
+}
+export async function generateContentCopywriting(projectId: number) {
+  return (await http.post(`/workbench/projects/${projectId}/content/copywriting`, undefined, { timeout: 65 * 60 * 1000 })).data
+}
+export async function generateContentStoryboards(projectId: number) {
+  return (await http.post(`/workbench/projects/${projectId}/content/storyboard`, undefined, { timeout: 65 * 60 * 1000 })).data
+}
+export async function saveVideoSettings(projectId: number, body: { videoFps: number; videoSteps: number; videoSeed: number }) {
+  return (await http.put(`/workbench/projects/${projectId}/video-settings`, body)).data
+}
 
 export async function fetchStage2Materials() {
   const response = await http.get<{data: Stage2Material[]}>('/workbench/text-engine/materials')
@@ -58,8 +87,8 @@ export async function fetchProjectDetail(projectId: number | string) {
 }
 
 export async function createProject(payload: Record<string, unknown>) {
-  // Stage2 文案与分镜生成是同步请求，实测可能超过默认的 60 秒。
-  const response = await http.post<any>('/workbench/projects', payload, { timeout: 5 * 60 * 1000 })
+  // 覆盖阶段二完整流水线及重试；略长于后端 60 分钟，便于展示后端失败原因。
+  const response = await http.post<any>('/workbench/projects', payload, { timeout: 65 * 60 * 1000 })
   return response.data
 }
 
@@ -98,7 +127,7 @@ export async function replaceStoryboardMedia(
 }
 
 export async function regenerateStoryboard(projectId: number | string) {
-  const response = await http.post<any>(`/workbench/projects/${projectId}/regenerate-storyboard`, undefined, { timeout: 10 * 60 * 1000 })
+  const response = await http.post<any>(`/workbench/projects/${projectId}/regenerate-storyboard`, undefined, { timeout: 65 * 60 * 1000 })
   return response.data
 }
 
@@ -115,6 +144,17 @@ export async function generateStoryboardVideo(storyboardId: number | string) {
 export async function renderVideo(projectId: number | string) {
   const response = await http.post<MediaJob>(`/workbench/projects/${projectId}/render`)
   return response.data
+}
+
+export async function updateProjectMusic(projectId: number, choice: { musicProvider: string; musicPrompt?: string }) {
+  const response = await http.post<MediaJob>(`/workbench/projects/${projectId}/music`, choice)
+  return response.data
+}
+
+export async function updateMusicMix(projectId: number | string, settings: {
+  musicVolumePercent: number; musicDuckingEnabled: boolean
+}) {
+  return (await http.put(`/workbench/projects/${projectId}/music-mix`, settings)).data
 }
 
 export async function fetchJob(jobId: number | string) {
@@ -175,15 +215,29 @@ export async function deleteAsset(id: number | string) {
 }
 
 export interface ImageJobDetail {
-  job: { id: number; provider: string; model: string; prompt: string; width: number; height: number; total: number; completed: number; failed: number; currentImage?: number; status: string; message: string; createdAt: string }
+  job: { id: number; provider: string; model: string; mode?: string; prompt: string; width: number; height: number; total: number; completed: number; failed: number; currentImage?: number; status: string; message: string; createdAt: string; steps?: number; cfg?: number; denoise?: number; sampler?: string; scheduler?: string }
   items: Array<{ imageNo: number; status: string; error?: string; assetId?: number; seed: number; url?: string; indexStatus?: string; licenseStatus?: string }>
 }
+export interface ImageProviderOptions {
+  id: string; label: string; available: boolean; description: string; modes: string[]
+  settings: { samplers?: string[]; schedulers?: string[]; fitModes?: string[]; refImageSizes?: string[]; optimizerLanguages?: string[]; maxReferenceImages?: number; supportsMask?: boolean }
+}
+export interface ImageJobRequest {
+  provider: string; prompt: string; negativePrompt: string; width: number; height: number; count: number; seed?: number
+  mode?: string; referenceImageIds?: string[]; maskImageId?: string; steps?: number; cfg?: number; denoise?: number
+  sampler?: string; scheduler?: string; fitMode?: string; refImageSize?: string; optimizePrompt?: boolean; optimizerLanguage?: string
+}
+export interface ImageGenerationInput { id: string; url: string; name: string; width: number; height: number }
 export function fetchImageOptions() {
-  return http.get<{providers: Array<{id: string; label: string; available: boolean; description: string}>; maxCount: number; maxDimension: number; maxPixels: number}>('/workbench/image-jobs/options').then(r => r.data)
+  return http.get<{providers: ImageProviderOptions[]; maxCount: number; maxDimension: number; maxPixels: number}>('/workbench/image-jobs/options').then(r => r.data)
 }
 export function fetchImageJobs() { return http.get<ImageJobDetail[]>('/workbench/image-jobs').then(r => r.data) }
 export function fetchImageJob(id: number) { return http.get<ImageJobDetail>(`/workbench/image-jobs/${id}`).then(r => r.data) }
-export function createImageJob(payload: {provider: string; prompt: string; negativePrompt: string; width: number; height: number; count: number; seed?: number}) {
+export function uploadImageGenerationInput(file: File) {
+  const payload = new FormData(); payload.append('file', file)
+  return http.post<ImageGenerationInput>('/workbench/image-jobs/inputs', payload, { timeout: 120000 }).then(r => r.data)
+}
+export function createImageJob(payload: ImageJobRequest) {
   return http.post<ImageJobDetail>('/workbench/image-jobs', payload).then(r => r.data)
 }
 export function retryImageJob(id: number) { return http.post<ImageJobDetail>(`/workbench/image-jobs/${id}/retry-failed`).then(r => r.data) }

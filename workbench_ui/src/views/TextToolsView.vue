@@ -26,12 +26,16 @@ async function search() {
 <template>
   <div class="page text-tools">
     <section class="band">
-      <div class="band-title"><div><h2>文旅资料</h2><p class="sub">管理生成参考素材，检索浙江城市、景区与非遗资料。</p></div><el-button type="primary" @click="router.push('/generate')">生成视频文案与分镜</el-button></div>
+      <div class="band-title"><div><h2>文旅资料</h2><p class="sub">上传文案参考文本，检索城市、景区等文旅知识。</p></div><el-button type="primary" @click="router.push('/generate')">生成视频文案与分镜</el-button></div>
       <Stage2Materials />
     </section>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
+    <section class="band image-reference-band">
+      <div><h2>参考图片</h2><p class="sub">图片统一在素材库保存，区分实拍与 AI 图片，并保留授权状态。在生成配置中选择本次项目的图片，或在分镜工作台替换指定镜头。</p></div>
+      <div class="image-reference-actions"><el-button @click="router.push('/assets')">打开素材库</el-button><el-button type="primary" plain @click="router.push({ path: '/generate', query: { pickImages: '1' } })">选用图片并配置生成</el-button></div>
+    </section>
     <section class="band">
-      <div class="band-title"><div><h2>文旅资料检索</h2><p class="sub">查询素材库中的景区、城市及非遗资料。</p></div></div>
+      <div class="band-title"><div><h2>文旅知识检索</h2><p class="sub">查询文旅知识库中的文字资料；图片和媒体文件请在素材库查看。</p></div></div>
       <form class="search-form" @submit.prevent="search">
         <el-input v-model="query" aria-label="文旅检索词" placeholder="例如：西湖历史、龙泉青瓷、乌镇夜景" />
         <el-select v-model="sceneType" aria-label="资料分类"><el-option label="全部资料" value="" /><el-option label="城市形象" value="城市形象宣传" /><el-option label="景区推荐" value="景区推荐" /><el-option label="非遗文化" value="非遗文化传播" /></el-select>
@@ -46,11 +50,15 @@ async function search() {
 
 <style scoped>
 .el-select { width: 100%; }
+.image-reference-band { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.image-reference-band h2 { margin: 0 0 8px; font-size: 18px; }
+.image-reference-actions { display: flex; flex-wrap: wrap; flex-shrink: 0; gap: 8px; }
+.image-reference-actions .el-button { margin-left: 0; }
 .search-form { display: grid; grid-template-columns: minmax(180px, 1fr) 160px 140px auto; gap: 12px; }
 .search-result { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; }
 .search-result .el-tag { margin-left: 12px; }
 .search-result p { white-space: pre-wrap; line-height: 1.8; }
-@media (max-width: 800px) { .search-form { grid-template-columns: 1fr; } }
+@media (max-width: 800px) { .search-form { grid-template-columns: 1fr; } .image-reference-band { align-items: flex-start; flex-direction: column; } }
 @media (max-width: 720px) {
   .text-tools { padding: 12px; }
   .band { padding: 16px; }

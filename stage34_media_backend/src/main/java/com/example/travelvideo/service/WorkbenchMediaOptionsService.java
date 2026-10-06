@@ -51,11 +51,15 @@ public class WorkbenchMediaOptionsService {
                 "不生成平台音乐；原视频有声音时合成保留原声"));
         for (WorkbenchMusicProvider provider : musicProviders) {
             musicOptions.add(option(provider.id(), provider.label(), provider.isConfigured(),
-                    provider.isConfigured() ? "已配置" : "尚未配置平台密钥"));
+                    provider.configurationMessage()));
         }
         if (musicProviders.isEmpty()) {
-            musicOptions.add(option(FUTURE_MUSIC, "平台音乐 API", false, "尚未接入具体平台"));
+            musicOptions.add(pendingOption(FUTURE_MUSIC, "平台音乐 API", "尚未接入具体平台"));
         }
+        musicOptions.addAll(List.of(
+                pendingOption("minimax-music", "MiniMax Music", "根据音乐风格与创作描述生成配乐"),
+                pendingOption("stable-audio", "Stable Audio", "根据文字描述生成音乐与音效"),
+                pendingOption("mubert-music", "Mubert", "面向视频场景的背景音乐与循环音轨")));
         return Map.of(
                 "outputFormats", VideoOutputSettings.options(),
                 "voiceProviders", List.of(
@@ -63,7 +67,10 @@ public class WorkbenchMediaOptionsService {
                         voiceOption(XFYUN, "科大讯飞语音合成", xfyun.isConfigured(),
                                 xfyun.isConfigured() ? "已配置" : "尚未配置讯飞 APPID、APIKey、APISecret",
                                 xfyun.getEnglishVoice() == null || xfyun.getEnglishVoice().isBlank()
-                                        ? List.of("zh") : List.of("zh", "en"))),
+                                        ? List.of("zh") : List.of("zh", "en")),
+                        pendingOption("cosyvoice", "阿里云 CosyVoice", "自然语音合成，支持中文与英文配音"),
+                        pendingOption("elevenlabs-tts", "ElevenLabs", "多语言配音与多种音色"),
+                        pendingOption("azure-tts", "Azure TTS", "多语言神经网络语音合成")),
                 "voiceLanguages", List.of(Map.of("id", "zh", "label", "中文"), Map.of("id", "en", "label", "英文")),
                 "defaultVoiceLanguage", VoiceLanguage.CHINESE,
                 "videoProviders", List.of(
@@ -73,7 +80,9 @@ public class WorkbenchMediaOptionsService {
                         option(COMFYUI_CLOUD, "自部署模型（旧 ComfyUI 实例）", cloudComfyConfigured(),
                                 cloudComfyConfigured() ? "已配置旧实例地址" : "未配置 COMFYUI_CLOUD_BASE_URL"),
                         option(COMFYUI_CLOUD_NEW, "自部署模型（新 ComfyUI 实例）", newCloudComfyConfigured(),
-                                newCloudComfyConfigured() ? "已配置新实例地址" : "未配置 COMFYUI_NEW_CLOUD_BASE_URL")),
+                                newCloudComfyConfigured() ? "已配置新实例地址" : "未配置 COMFYUI_NEW_CLOUD_BASE_URL"),
+                        pendingOption("wan-video", "阿里云万相", "根据文字或参考图片生成视频"),
+                        pendingOption("vidu-video", "Vidu", "支持文生视频与参考图片生成视频")),
                 "musicProviders", musicOptions,
                 "defaultVoiceProvider", EDGE,
                 "defaultVideoProvider", defaultVideoProvider(),
@@ -132,7 +141,8 @@ public class WorkbenchMediaOptionsService {
                 .filter(item -> item.id().equals(id)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("不支持的背景音乐服务: " + id));
         if (!provider.isConfigured()) {
-            throw new IllegalArgumentException("背景音乐服务尚未配置: " + provider.label());
+            throw new IllegalArgumentException("背景音乐服务尚未配置: " + provider.label()
+                    + "，" + provider.configurationMessage());
         }
         return provider;
     }
@@ -159,6 +169,17 @@ public class WorkbenchMediaOptionsService {
             throw new IllegalArgumentException("讯飞尚未配置英文音色，请选择 Edge TTS 或配置 XFYUN_TTS_ENGLISH_VOICE");
         }
         return language;
+    }
+
+    /** 声线在创建项目时保存；仅生成文案时也校验类型，但不要求平台已配置。 */
+    public String validateVoiceName(String provider, String language, String value) {
+        String selectedProvider = scriptVoiceChoice(provider);
+        if (EDGE.equals(selectedProvider)) return EdgeVoiceCatalog.normalize(language, value);
+        VoiceLanguage.normalize(language);
+        if (value != null && !value.isBlank() && !EdgeVoiceCatalog.AUTO.equals(value.trim())) {
+            throw new IllegalArgumentException("当前配音服务仅支持平台默认声线，Edge 声线只能用于 Edge TTS");
+        }
+        return EdgeVoiceCatalog.AUTO;
     }
 
     public String validateVideo(String value) {
@@ -213,13 +234,21 @@ public class WorkbenchMediaOptionsService {
     }
 
     private Map<String, Object> option(String id, String label, boolean available, String description) {
-        return Map.of("id", id, "label", label, "available", available, "description", description);
+        return Map.of("id", id, "label", label, "available", available, "description", description,
+                "status", available ? "available" : "unconfigured");
+    }
+
+    /** 展示预留平台；填入预留配置也不会启用尚未实现的适配器。 */
+    private Map<String, Object> pendingOption(String id, String label, String description) {
+        return Map.of("id", id, "label", label, "available", false, "description", description,
+                "status", "pending");
     }
 
     private Map<String, Object> voiceOption(String id, String label, boolean available,
                                            String description, List<String> languages) {
         var result = new java.util.LinkedHashMap<>(option(id, label, available, description));
         result.put("languages", languages);
+        if (EDGE.equals(id)) result.put("voices", EdgeVoiceCatalog.options());
         return result;
     }
 }

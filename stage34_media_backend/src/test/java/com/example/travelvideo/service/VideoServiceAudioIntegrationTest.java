@@ -38,7 +38,7 @@ class VideoServiceAudioIntegrationTest {
             VideoService service = new VideoService(null, null, null, null, probe,
                     new VideoTransitionPlanner(),
                     new VideoMotionTailPlanner(), new SubtitleTimelineService(), null,
-                    new FfmpegProcessRunner(), null);
+                    new FfmpegProcessRunner(), null, new NarrationTimingService(new FfmpegProcessRunner()));
             assertEquals(1.0, service.voiceTempoFor(0.7, 2.0));
 
             Storyboard scene = new Storyboard();

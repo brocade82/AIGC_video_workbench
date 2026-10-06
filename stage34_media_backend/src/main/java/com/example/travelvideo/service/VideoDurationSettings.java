@@ -62,6 +62,7 @@ public final class VideoDurationSettings {
 
     public static void fitGeneratedShots(String duration, List<Storyboard> shots) {
         int requested = seconds(duration);
+        if (!shots.isEmpty() && shots.stream().mapToInt(s -> s.getDuration() == null ? 0 : s.getDuration()).sum() == requested) return;
         if (requested == seconds(stage2Duration(duration)) || shots.isEmpty()) return;
         if (shots.size() > requested) throw new IllegalArgumentException("分镜过多，无法分配目标时长");
         int base = requested / shots.size();

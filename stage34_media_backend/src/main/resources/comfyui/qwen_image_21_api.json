@@ -1,0 +1,185 @@
+{
+  "16": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "12",
+        0
+      ],
+      "vae": [
+        "10",
+        0
+      ]
+    }
+  },
+  "9": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    }
+  },
+  "10": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    }
+  },
+  "118": {
+    "class_type": "TextEncodeQwenImage21GH",
+    "inputs": {
+      "prompt": [
+        "179",
+        0
+      ],
+      "negative_prompt": "",
+      "latent_width": 1024,
+      "latent_height": 1024,
+      "mode": "填充",
+      "ref_image_size": "自动",
+      "clip": [
+        "9",
+        0
+      ],
+      "vae": [
+        "10",
+        0
+      ]
+    }
+  },
+  "79": {
+    "class_type": "QwenImage21SageAttentionT8",
+    "inputs": {
+      "backend_mode": "sage_kitchen",
+      "model": [
+        "8",
+        0
+      ]
+    }
+  },
+  "124": {
+    "class_type": "RestoreQwenImage21GH",
+    "inputs": {
+      "image": [
+        "16",
+        0
+      ],
+      "info": [
+        "118",
+        3
+      ]
+    }
+  },
+  "12": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": 654988550587955,
+      "steps": 30,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "75",
+        0
+      ],
+      "positive": [
+        "118",
+        0
+      ],
+      "negative": [
+        "118",
+        1
+      ],
+      "latent_image": [
+        "118",
+        2
+      ]
+    }
+  },
+  "165": {
+    "class_type": "QwenImage21BlockCacheT8",
+    "inputs": {
+      "residual_diff_threshold": 0.08,
+      "start_percent": 0.1,
+      "end_percent": 0.85,
+      "max_consecutive_hits": 2,
+      "cache_device": "cpu",
+      "metric_stride": 8,
+      "max_cache_mb": 1024,
+      "threshold_mode": "constant",
+      "split_ratio": 0.5,
+      "late_threshold": 0.03,
+      "model": [
+        "79",
+        0
+      ]
+    }
+  },
+  "75": {
+    "class_type": "QwenImage21SpectrumT8",
+    "inputs": {
+      "history": 4,
+      "degree": 2,
+      "ridge": 0.01,
+      "guard_threshold": 0.25,
+      "start_percent": 0.15,
+      "end_percent": 0.85,
+      "max_consecutive_hits": 1,
+      "cache_device": "cpu",
+      "max_cache_mb": 1024,
+      "threshold_mode": "constant",
+      "split_ratio": 0.5,
+      "late_threshold": 0.08,
+      "model": [
+        "165",
+        0
+      ]
+    }
+  },
+  "179": {
+    "class_type": "QwenImagePromptOptimizer",
+    "inputs": {
+      "用户提示词": "",
+      "文生图模型": "Qwen-Image-2.1-PE-T2I.Q5_K_S.gguf",
+      "图生图模型": "Qwen-Image-2.1-PE-I2I.Q5_K_S.gguf",
+      "视觉模型": "Qwen-Image-2.1-PE-I2I.mmproj-bf16.gguf",
+      "输出语言": "自动",
+      "透明背景": false,
+      "种子值": 407597794,
+      "种子模式": "固定",
+      "卸载模型": "自动"
+    }
+  },
+  "8": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "38": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "filename_prefix": "ComfyUI",
+      "images": [
+        "200",
+        0
+      ]
+    }
+  },
+  "200": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "image": [
+        "124",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "width": 1024,
+      "height": 1024,
+      "crop": "center"
+    }
+  }
+}

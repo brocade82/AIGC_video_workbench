@@ -16,6 +16,37 @@ import static org.mockito.Mockito.when;
 
 class WorkbenchVoiceServiceTest {
     @Test
+    void fixedVoiceReachesEdgeAndCachesDoNotReuseOtherVoicesOrCustomUploads() throws Exception {
+        var options = new WorkbenchMediaOptionsService(new com.example.travelvideo.config.MiniMaxAIConfigProperties(),
+                new com.example.travelvideo.config.ComfyUiConfigProperties(),
+                new com.example.travelvideo.config.XfyunTtsConfigProperties(), "api", java.util.List.of());
+        var edge = mock(EdgeTtsAudioProvider.class);
+        var xfyun = mock(XfyunTtsAudioProvider.class);
+        var service = new WorkbenchVoiceService(options, edge, xfyun);
+        var project = new Project(); project.setVoiceProvider("edge"); project.setVoiceLanguage("zh");
+        project.setVoiceName("zh-CN-YunyangNeural");
+        Path base = Path.of("data/projects/p1").toAbsolutePath();
+        Path malePath = service.generatedPath(project, base, 1);
+        service.generateVoice(project, "欢迎来到浙江。", "欢快", malePath.toString(), 5.0);
+        verify(edge).generateVoice("欢迎来到浙江。", "欢快", malePath.toString(), 5.0, "zh", "zh-CN-YunyangNeural");
+        assertTrue(service.isOtherGeneratedVoice(base.resolve("scene_1_voice.mp3"), malePath, 1));
+        project.setVoiceName("zh-CN-XiaoxiaoNeural");
+        Path femalePath = service.generatedPath(project, base, 1);
+        assertTrue(service.isOtherGeneratedVoice(malePath, femalePath, 1));
+        assertFalse(service.isOtherGeneratedVoice(femalePath, femalePath, 1));
+        assertFalse(service.isOtherGeneratedVoice(base.resolve("scene_1_custom_voice_test.wav"), femalePath, 1));
+        project.setVoiceName("auto");
+        Path autoPath = service.generatedPath(project, base, 1);
+        assertEquals("scene_1_voice.mp3", autoPath.getFileName().toString());
+        assertTrue(service.isOtherGeneratedVoice(femalePath, autoPath, 1));
+        project.setVoiceLanguage("en"); project.setVoiceName("en-US-GuyNeural");
+        Path englishPath = service.generatedPath(project, base, 1);
+        service.generateVoice(project, "Welcome to Zhejiang.", "温暖", englishPath.toString(), 5.0);
+        verify(edge).generateVoice("Welcome to Zhejiang.", "温暖", englishPath.toString(), 5.0, "en", "en-US-GuyNeural");
+        assertTrue(service.isOtherGeneratedVoice(femalePath, englishPath, 1));
+    }
+
+    @Test
     void englishIsPassedToSelectedProviderAndHasItsOwnCacheFile() throws Exception {
         var options = mock(WorkbenchMediaOptionsService.class);
         var edge = mock(EdgeTtsAudioProvider.class);

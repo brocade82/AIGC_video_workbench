@@ -80,6 +80,9 @@ public class XfyunTtsAudioProvider {
                 throw new IOException("讯飞 WebSocket 连接或鉴权失败，请检查密钥、授权和网络");
             }
             try {
+                com.example.travelvideo.service.GenerationInputRecorder.submitted(Map.of(
+                        "text", text, "language", VoiceLanguage.normalize(language),
+                        "business", businessParameters(language)));
                 socket.sendText(mapper.writeValueAsString(request), true)
                         .get(timeoutMs, TimeUnit.MILLISECONDS);
             } catch (ExecutionException e) {

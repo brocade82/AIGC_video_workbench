@@ -4,7 +4,7 @@ import com.example.travelvideo.entity.Project;
 import java.util.List;
 import java.util.Map;
 
-/** 项目输出规格；模型生成尺寸由提供方单独决定。 */
+/** 项目输出规格；ComfyUI 按此规格生成并保存视频，FFmpeg 使用相同画布。 */
 public record VideoOutputSettings(String aspectRatio, String resolution, String fitMode) {
     public VideoOutputSettings {
         aspectRatio = value(aspectRatio, "16:9");
@@ -12,8 +12,8 @@ public record VideoOutputSettings(String aspectRatio, String resolution, String 
         fitMode = value(fitMode, "cover");
         if (!List.of("16:9", "9:16", "1:1").contains(aspectRatio))
             throw new IllegalArgumentException("宽高比只支持 16:9、9:16、1:1");
-        if (!List.of("720P", "1080P", "2K").contains(resolution))
-            throw new IllegalArgumentException("输出分辨率只支持 720P、1080P、2K");
+        if (!List.of("480P", "720P", "1080P", "2K").contains(resolution))
+            throw new IllegalArgumentException("输出分辨率只支持 480P、720P、1080P、2K");
         if (!List.of("cover", "contain").contains(fitMode))
             throw new IllegalArgumentException("画面适配方式只支持 cover、contain");
     }
@@ -33,8 +33,8 @@ public record VideoOutputSettings(String aspectRatio, String resolution, String 
         project.setFitMode(fitMode);
     }
 
-    private int shortSide() { return switch (resolution) { case "2K" -> 1440; case "1080P" -> 1080; default -> 720; }; }
-    private int longSide() { return switch (resolution) { case "2K" -> 2560; case "1080P" -> 1920; default -> 1280; }; }
+    private int shortSide() { return switch (resolution) { case "2K" -> 1440; case "1080P" -> 1080; case "480P" -> 480; default -> 720; }; }
+    private int longSide() { return switch (resolution) { case "2K" -> 2560; case "1080P" -> 1920; case "480P" -> 854; default -> 1280; }; }
     public int width() { return "16:9".equals(aspectRatio) ? longSide() : shortSide(); }
     public int height() { return "9:16".equals(aspectRatio) ? longSide() : shortSide(); }
     public String canvasSize() { return width() + "x" + height(); }
@@ -60,7 +60,7 @@ public record VideoOutputSettings(String aspectRatio, String resolution, String 
                 Map.of("id", "16:9", "label", "横屏 16:9"),
                 Map.of("id", "9:16", "label", "竖屏 9:16"),
                 Map.of("id", "1:1", "label", "方形 1:1")),
-                "resolutions", List.of("720P", "1080P", "2K"),
+                "resolutions", List.of("480P", "720P", "1080P", "2K"),
                 "fitModes", List.of(Map.of("id", "cover", "label", "裁切铺满"),
                         Map.of("id", "contain", "label", "完整保留并补边")),
                 "defaultAspectRatio", "16:9", "defaultResolution", "720P", "defaultFitMode", "cover");

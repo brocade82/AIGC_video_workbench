@@ -19,6 +19,10 @@ class VideoOutputSettingsTest {
 
     @Test void oldProjectsKeepTheirExportSizeAndInvalidValuesAreRejected() {
         assertEquals("1280x720", VideoOutputSettings.from(new Project()).canvasSize());
+        assertEquals("854x480", new VideoOutputSettings("16:9", "480p", "cover").canvasSize());
+        assertEquals("480x854", new VideoOutputSettings("9:16", "480P", "contain").canvasSize());
+        assertEquals("480x480", new VideoOutputSettings("1:1", "480P", "cover").canvasSize());
+        assertEquals(java.util.List.of("480P", "720P", "1080P", "2K"), VideoOutputSettings.options().get("resolutions"));
         assertEquals("720x1280", new VideoOutputSettings("9:16", "720P", "cover").canvasSize());
         assertEquals("1080x1920", new VideoOutputSettings("9:16", "1080P", "contain").canvasSize());
         assertEquals("1080x1080", new VideoOutputSettings("1:1", "1080P", "contain").canvasSize());

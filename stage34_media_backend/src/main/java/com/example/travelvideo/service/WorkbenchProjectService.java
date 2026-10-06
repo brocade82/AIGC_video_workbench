@@ -39,6 +39,7 @@ import java.util.Set;
 @Service
 @Slf4j
 public class WorkbenchProjectService {
+    private final java.util.concurrent.ConcurrentHashMap<Long, Thread> contentOperations = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final ProjectRepository projectRepository;
     private final StoryboardRepository storyboardRepository;
@@ -51,6 +52,9 @@ public class WorkbenchProjectService {
     private final WorkbenchMediaOptionsService mediaOptionsService;
     private final SafetyService safetyService;
     private final boolean scriptFallback;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private GenerationArchiveService generationArchive;
 
     public WorkbenchProjectService(
             ProjectRepository projectRepository,
@@ -129,6 +133,7 @@ public class WorkbenchProjectService {
 
     @Transactional
     public void deleteProjectDeep(Long projectId) {
+        requireIdleProject(projectId);
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
 
@@ -215,6 +220,15 @@ public class WorkbenchProjectService {
                     project.getRagSourcesJson() == null ? "[]" : project.getRagSourcesJson(), List.class));
         } catch (Exception e) { item.put("ragSources", List.of()); }
         item.put("selectedAssetIds", project.getSelectedAssetIds());
+        try {
+            item.put("contentPlan", project.getContentPlanJson() == null ? Map.of()
+                    : new com.fasterxml.jackson.databind.ObjectMapper().readValue(project.getContentPlanJson(), Map.class));
+        } catch (Exception e) { item.put("contentPlan", Map.of()); }
+        item.put("stage2ArchiveId", project.getStage2ArchiveId());
+        item.put("contentArchiveId", project.getContentArchiveId());
+        item.put("contentNeedsStoryboard", Boolean.TRUE.equals(project.getContentNeedsStoryboard()));
+        var technical = VideoGenerationSettings.from(project);
+        item.put("videoFps", technical.fps()); item.put("videoSteps", technical.steps()); item.put("videoSeed", technical.seed());
         item.put("jobs", jobRepository.findByProjectIdOrderByIdDesc(projectId));
         item.put("compliance", complianceRecordRepository.findByProjectIdOrderByIdDesc(projectId));
         return item;
@@ -243,6 +257,15 @@ public class WorkbenchProjectService {
 
     @Transactional
     public Project regenerateStoryboard(Long projectId) {
+        return regenerateStoryboard(projectId, false);
+    }
+
+    @Transactional
+    public Project regenerateStoryboard(Long projectId, boolean useSavedContent) {
+        return withContentOperation(projectId, () -> regenerateStoryboardInternal(projectId, useSavedContent));
+    }
+
+    private Project regenerateStoryboardInternal(Long projectId, boolean useSavedContent) {
         requireIdleProject(projectId);
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
@@ -250,27 +273,36 @@ public class WorkbenchProjectService {
         String theme = WorkbenchThemePolicy.requireGeneratable(project.getTheme());
         List<Storyboard> generated = null;
         String source = "DEMO";
-        try {
-            GenerateResponseDto response = wenlvAIProvider.generateFullStoryboard(
+        try (var trace = GenerationInputRecorder.open(generationArchive, projectId, null, null, null,
+                "STAGE2", "stage2", Map.of("originalRequirements", blankToEmpty(project.getCustomMaterials())))) {
+            GenerateResponseDto response = useSavedContent ? generateFromContent(project, "storyboard") : wenlvAIProvider.generateFullStoryboard(
                     project.getCity(),
                     blankToEmpty(project.getScenicSpot()),
                     theme,
                     blankToEmpty(project.getTargetAudience()),
                     blankToEmpty(project.getVideoStyle()),
                     blankToEmpty(project.getDuration()),
-                    blankToEmpty(project.getCustomMaterials()), VideoOutputSettings.from(project).aspectRatio());
+                    blankToEmpty(project.getCustomMaterials()), VideoOutputSettings.from(project).aspectRatio(),
+                    VoiceLanguage.forProject(project));
             generated = toStoryboards(project, response);
             project.setTitle(response.getTitle());
             project.setDescription(response.getCopywriting());
+            project.setContentPlanJson(response.getContentPlan() == null || response.getContentPlan().isNull()
+                    ? null : response.getContentPlan().toString());
+            project.setStage2ArchiveId(generationArchive == null ? null : trace.id());
+            project.setContentArchiveId(generationArchive == null ? null : trace.id());
+            project.setContentNeedsStoryboard(false);
+            trace.complete(null);
             try {
                 project.setRagSourcesJson(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(
                         response.getRagSources() == null ? List.of() : response.getRagSources()));
             } catch (Exception e) { throw new IllegalArgumentException("阶段二资料来源格式无效", e); }
             source = "RAG+LLM";
         } catch (Exception e) {
-            if (!scriptFallback) {
-                log.error("完整模式不允许本地兜底，阶段二不可用", e);
-                throw new RuntimeException("Stage2 文案分镜服务不可用，请先启动阶段二并确认 LLM_API_KEY：" + e.getMessage(), e);
+            if (e instanceof com.example.travelvideo.provider.Stage2NarrationBudgetException budget) throw budget;
+            if (!scriptFallback || useSavedContent) {
+                log.error("阶段二文案分镜生成失败", e);
+                throw new RuntimeException("阶段二文案分镜生成失败：" + e.getMessage(), e);
             }
             log.warn("阶段二 API 不可用，使用本地演示分镜: {}", e.getMessage());
             generated = demoStoryboardService.generate(
@@ -280,6 +312,8 @@ public class WorkbenchProjectService {
             project.setTitle(buildTitle(project));
             project.setDescription(buildDemoDescription(project));
             project.setRagSourcesJson("[]");
+            project.setContentPlanJson(null);
+            project.setStage2ArchiveId(null);
         }
 
         VideoDurationSettings.fitGeneratedShots(project.getDuration(), generated);
@@ -330,6 +364,102 @@ public class WorkbenchProjectService {
         saveCompliance("AUDIT", projectId, null, source, "",
                 "分镜来源：" + source + "，共 " + generated.size() + " 个镜头");
         return project;
+    }
+
+    private Project withContentOperation(Long id, java.util.function.Supplier<Project> action) {
+        if (contentOperations.putIfAbsent(id, Thread.currentThread()) != null)
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "当前项目正在生成内容，请等待完成");
+        try { return action.get(); } finally { contentOperations.remove(id, Thread.currentThread()); }
+    }
+
+    private GenerateResponseDto generateFromContent(Project project, String mode) throws Exception {
+        if ("storyboard".equals(mode) && blankToEmpty(project.getDescription()).isBlank())
+            throw new IllegalArgumentException("请先填写或生成完整文案");
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var plan = project.getContentPlanJson() == null ? null : json.readTree(project.getContentPlanJson());
+        if (plan != null && plan.isObject() && plan.isEmpty()) plan = null;
+        GenerateResponseDto response = wenlvAIProvider.generateFullStoryboard(project.getCity(), blankToEmpty(project.getScenicSpot()),
+                WorkbenchThemePolicy.requireGeneratable(project.getTheme()), blankToEmpty(project.getTargetAudience()),
+                blankToEmpty(project.getVideoStyle()), blankToEmpty(project.getDuration()), blankToEmpty(project.getCustomMaterials()),
+                VideoOutputSettings.from(project).aspectRatio(), VoiceLanguage.forProject(project), plan,
+                "storyboard".equals(mode) ? project.getDescription() : null, project.getTitle(), mode);
+        if (response == null || !mode.equals(response.getGenerationMode()))
+            throw new IllegalArgumentException("阶段二尚未支持按已保存内容生成，请更新并重启阶段二");
+        return response;
+    }
+
+    @Transactional
+    public Project saveContent(Long projectId, String title, Map<String, Object> plan, String copywriting, String requirements) {
+        requireIdleProject(projectId);
+        Project project = projectRepository.findById(projectId).orElseThrow(() -> new IllegalArgumentException("项目不存在"));
+        if (title == null || title.isBlank() || title.length() > 200) throw new IllegalArgumentException("标题需为 1–200 字");
+        copywriting = blankToEmpty(copywriting); requirements = blankToEmpty(requirements);
+        if (copywriting.length() > 20000 || requirements.length() > 5000) throw new IllegalArgumentException("文案或创作要求过长");
+        if (plan != null) {
+            for (String key : List.of("core_angle", "emotional_tone", "narrative_rhythm", "style_notes"))
+                if (plan.containsKey(key) && !(plan.get(key) instanceof String)) throw new IllegalArgumentException("内容策划的文本字段格式无效：" + key);
+            if (plan.containsKey("key_elements") && (!(plan.get("key_elements") instanceof List<?> elements)
+                    || elements.stream().anyMatch(item -> !(item instanceof String))))
+                throw new IllegalArgumentException("核心元素需为文本列表");
+        }
+        String planJson;
+        try { planJson = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(plan == null ? Map.of() : plan); }
+        catch (Exception e) { throw new IllegalArgumentException("内容策划格式无效", e); }
+        if (planJson.length() > 20000) throw new IllegalArgumentException("内容策划过长");
+        safetyService.requireSafe("项目标题", title, false); safetyService.requireSafe("内容策划", planJson, false);
+        safetyService.requireSafe("完整文案", copywriting, false); safetyService.requireSafe("创作要求", requirements, false);
+        boolean changed = !java.util.Objects.equals(title.trim(), project.getTitle())
+                || !java.util.Objects.equals(planJson, project.getContentPlanJson())
+                || !java.util.Objects.equals(copywriting, blankToEmpty(project.getDescription()))
+                || !java.util.Objects.equals(requirements, blankToEmpty(project.getCustomMaterials()));
+        project.setTitle(title.trim()); project.setContentPlanJson(planJson);
+        project.setDescription(copywriting); project.setCustomMaterials(requirements);
+        if (changed) project.setContentNeedsStoryboard(true);
+        project.setUpdatedAt(LocalDateTime.now());
+        return projectRepository.save(project);
+    }
+
+    @Transactional
+    public Project generateCopywriting(Long projectId) {
+        return withContentOperation(projectId, () -> generateCopywritingInternal(projectId));
+    }
+
+    private Project generateCopywritingInternal(Long projectId) {
+        requireIdleProject(projectId);
+        Project project = projectRepository.findById(projectId).orElseThrow(() -> new IllegalArgumentException("项目不存在"));
+        try (var trace = GenerationInputRecorder.open(generationArchive, projectId, null, null, null,
+                "STAGE2", "stage2", Map.of("mode", "copywriting"))) {
+            GenerateResponseDto response = generateFromContent(project, "copywriting");
+            if (response.getCopywriting() == null || response.getCopywriting().isBlank()) throw new IllegalArgumentException("阶段二未返回文案");
+            safetyService.requireSafe("生成文案", response.getCopywriting(), false);
+            safetyService.requireSafe("生成标题", response.getTitle(), false);
+            project.setTitle(response.getTitle()); project.setDescription(response.getCopywriting());
+            project.setContentPlanJson(response.getContentPlan() == null ? null : response.getContentPlan().toString());
+            project.setRagSourcesJson(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(
+                    response.getRagSources() == null ? List.of() : response.getRagSources()));
+            project.setContentArchiveId(generationArchive == null ? null : trace.id());
+            project.setContentNeedsStoryboard(true); project.setUpdatedAt(LocalDateTime.now());
+            projectRepository.save(project); trace.complete(null);
+            return project;
+        } catch (Exception e) { throw new RuntimeException("按当前策划生成文案失败：" + e.getMessage(), e); }
+    }
+
+    @Transactional
+    public Project saveVideoSettings(Long projectId, VideoGenerationSettings settings) {
+        requireIdleProject(projectId);
+        Project project = projectRepository.findById(projectId).orElseThrow(() -> new IllegalArgumentException("项目不存在"));
+        if (!List.of(WorkbenchMediaOptionsService.COMFYUI_CLOUD, WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW)
+                .contains(project.getVideoProvider() == null ? "" : project.getVideoProvider()))
+            throw new IllegalArgumentException("当前视频服务不支持 ComfyUI 技术参数");
+        if (!VideoGenerationSettings.from(project).equals(settings)) {
+            for (Storyboard shot : storyboardRepository.findByProjectIdOrderBySceneNo(projectId)) {
+                shot.setVideoFingerprint("settings-outdated");
+                storyboardRepository.save(shot);
+            }
+            if (Boolean.TRUE.equals(project.getResultVideoReady())) project.setRenderOutdated(true);
+        }
+        settings.apply(project); project.setUpdatedAt(LocalDateTime.now());
+        return projectRepository.save(project);
     }
 
     private void applySelectedImages(Project project, List<Storyboard> shots) {
@@ -658,6 +788,9 @@ public class WorkbenchProjectService {
     }
 
     public void requireIdleProject(Long projectId) {
+        Thread owner = contentOperations.get(projectId);
+        if (owner != null && owner != Thread.currentThread()) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.CONFLICT, "当前项目正在生成策划、文案或分镜，请等待完成");
         if (jobRepository.existsByProjectIdAndStatusIn(projectId, List.of("QUEUED", "PENDING", "RUNNING"))) {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.CONFLICT, "当前项目正在生成或合成，请等待任务结束后再操作");
@@ -684,6 +817,11 @@ public class WorkbenchProjectService {
         view.put("emotion", shot.getEmotion());
         view.put("bgmStyle", shot.getBgmStyle());
         view.put("duration", shot.getDuration());
+        view.put("voiceDurationSeconds", shot.getVoiceDurationSeconds());
+        view.put("voiceSpeechEndSeconds", shot.getVoiceSpeechEndSeconds());
+        view.put("renderedDurationSeconds", shot.getRenderedDurationSeconds());
+        view.put("timingAdjustment", shot.getTimingAdjustment());
+        view.put("timingWarning", shot.getTimingWarning());
         String imageUrl = publicUrl(shot.getImagePath());
         if (imageUrl.isBlank()) {
             imageUrl = String.valueOf(ragAssetLibraryService.toPublicUrl(shot.getImagePath()).get("url"));
@@ -734,6 +872,7 @@ public class WorkbenchProjectService {
             }
             shot.setCopywriting(shotCopywriting);
             shot.setNarration(dto.getNarration());
+            shot.setTimingWarning(dto.getTimingWarning());
             shot.setSubtitle(subtitleFor(dto));
             shot.setTransition(dto.getTransition());
             shot.setEmotion(dto.getEmotion() == null || dto.getEmotion().isBlank()
@@ -979,17 +1118,25 @@ public class WorkbenchProjectService {
         item.put("aspectRatio", output.aspectRatio());
         item.put("outputResolution", output.resolution());
         item.put("fitMode", output.fitMode());
+        var technical = VideoGenerationSettings.from(project);
+        item.put("videoFps", technical.fps()); item.put("videoSteps", technical.steps()); item.put("videoSeed", technical.seed());
+        item.put("contentNeedsStoryboard", Boolean.TRUE.equals(project.getContentNeedsStoryboard()));
         item.put("outputWidth", output.width());
         item.put("outputHeight", output.height());
         item.put("duration", project.getDuration());
         item.put("voiceProvider", project.getVoiceProvider() == null
                 ? WorkbenchMediaOptionsService.EDGE : project.getVoiceProvider());
         item.put("voiceLanguage", VoiceLanguage.forProject(project));
+        item.put("voiceName", project.getVoiceName() == null || project.getVoiceName().isBlank()
+                ? EdgeVoiceCatalog.AUTO : project.getVoiceName());
         item.put("videoProvider", project.getVideoProvider() == null
                 ? mediaOptionsService.videoForProject(project) : project.getVideoProvider());
         item.put("musicProvider", project.getMusicProvider() == null
                 ? WorkbenchMediaOptionsService.NO_MUSIC : project.getMusicProvider());
         item.put("musicPrompt", project.getMusicPrompt());
+        MusicMixSettings musicMix = MusicMixSettings.fromProject(project);
+        item.put("musicVolumePercent", musicMix.volumePercent());
+        item.put("musicDuckingEnabled", musicMix.duckingEnabled());
         item.put("musicUrl", publicUrl(project.getMusicPath()));
         item.put("customMaterials", project.getCustomMaterials());
         item.put("description", project.getDescription());

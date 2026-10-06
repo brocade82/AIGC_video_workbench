@@ -48,6 +48,7 @@ public class VideoService {
     private final SafeMediaOutputService safeMediaOutputService;
     private final FfmpegProcessRunner ffmpegProcessRunner;
     private final CopyrightWatermarkService watermarkService;
+    private final NarrationTimingService narrationTimingService;
 
     public VideoService(
             StoryboardRepository storyboardRepository,
@@ -60,7 +61,8 @@ public class VideoService {
             SubtitleTimelineService subtitleTimelineService,
             SafeMediaOutputService safeMediaOutputService,
             FfmpegProcessRunner ffmpegProcessRunner,
-            CopyrightWatermarkService watermarkService
+            CopyrightWatermarkService watermarkService,
+            NarrationTimingService narrationTimingService
     ) {
         this.storyboardRepository = storyboardRepository;
         this.jobRepository = jobRepository;
@@ -73,12 +75,14 @@ public class VideoService {
         this.safeMediaOutputService = safeMediaOutputService;
         this.ffmpegProcessRunner = ffmpegProcessRunner;
         this.watermarkService = watermarkService;
+        this.narrationTimingService = narrationTimingService;
     }
 
     @Async
     public void render(Long projectId, Long jobId) {
         Job job = jobRepository.findById(jobId).orElseThrow();
-        boolean fullMediaJob = "WORKBENCH_MEDIA".equals(job.getJobType());
+        boolean fullMediaJob = "WORKBENCH_MEDIA".equals(job.getJobType())
+                || "WORKBENCH_MUSIC_UPDATE".equals(job.getJobType());
         int renderStart = fullMediaJob ? 85 : 5;
         int renderEnd = fullMediaJob ? 95 : 90;
         Path stagingOutput = null;
@@ -133,15 +137,13 @@ public class VideoService {
                 validateSceneAssets(scene, legacyMusic);
             }
 
-            // 先允许 FFmpeg 在自然范围内加速配音；仍放不下时再延长镜头，
-            // 保证台词不被截断，也避免过快、机械化的语速。
-            List<Integer> renderDurations = new ArrayList<>();
-            List<Double> voiceDurations = new ArrayList<>();
+            // 检测真实旁白尾部，按整数帧安排收尾；原分镜计划不由合成流程覆盖。
+            List<Double> renderDurations = new ArrayList<>();
+            List<NarrationTimingService.SceneTiming> sceneTimings = new ArrayList<>();
             List<Double> sourceVideoDurations = new ArrayList<>();
             List<Boolean> sourceVideoHasAudio = new ArrayList<>();
             boolean preserveSourceAudio = preserveSourceWhenNoMusic
                     && selectTimelineMusic(project, scenes) == null;
-            int extendedSceneCount = 0;
             for (int i = 0; i < scenes.size(); i++) {
                 Storyboard scene = scenes.get(i);
                 JobProgress.scene(job, i + 1, scenes.size(), "VALIDATE");
@@ -165,28 +167,35 @@ public class VideoService {
                 if (!voiceInfo.hasAudio()) {
                     throw new IOException("场景 " + scene.getSceneNo() + " 配音文件不包含音频流");
                 }
-                voiceDurations.add(voiceInfo.durationSeconds());
-                int requestedDuration = scene.getDuration() == null || scene.getDuration() <= 0
-                        ? 4 : scene.getDuration();
-                int minimumDurationForNaturalVoice = (int) Math.ceil(
-                        voiceInfo.durationSeconds() / MAX_VOICE_TEMPO);
-                int renderDuration = Math.max(requestedDuration, minimumDurationForNaturalVoice);
-                renderDurations.add(renderDuration);
-                if (renderDuration != requestedDuration) {
-                    extendedSceneCount++;
-                    double roundedVoiceDuration = Math.round(voiceInfo.durationSeconds() * 100.0) / 100.0;
-                    log.warn("场景 {} 配音 {}s 即使按最高 {} 倍语速仍超过目标 {}s，镜头延长为 {}s",
-                            scene.getSceneNo(), roundedVoiceDuration, MAX_VOICE_TEMPO,
-                            requestedDuration, renderDuration);
-                    scene.setDuration(renderDuration);
+                var voiceTiming = narrationTimingService.inspect(ffmpeg,
+                        Path.of(scene.getVoicePath()), voiceInfo.durationSeconds());
+                var timing = narrationTimingService.plan(scene, voiceTiming);
+                sceneTimings.add(timing);
+                renderDurations.add(timing.renderDurationSeconds());
+            }
+            Double requestedDuration = project.getDuration() == null || project.getDuration().isBlank()
+                    ? null : (double) VideoDurationSettings.seconds(project.getDuration());
+            if (requestedDuration != null) {
+                sceneTimings = narrationTimingService.fitTimeline(scenes, sceneTimings, requestedDuration, transitionPlanner);
+                renderDurations = sceneTimings.stream().map(NarrationTimingService.SceneTiming::renderDurationSeconds).toList();
+            }
+            int adjustedSceneCount = 0;
+            for (int i = 0; i < scenes.size(); i++) {
+                var timing = sceneTimings.get(i);
+                var scene = scenes.get(i);
+                if (!"PLANNED".equals(timing.adjustment())) {
+                    adjustedSceneCount++;
+                    log.info("场景 {} 计划 {}s，旁白结束 {}s，实际剪辑 {}s（{}）",
+                            scene.getSceneNo(), scene.getDuration(), formatSeconds(timing.speechEndSeconds()),
+                            formatSeconds(timing.renderDurationSeconds()), timing.adjustment());
                 }
             }
-            if (extendedSceneCount > 0) {
-                job.setMessage("检测到配音超时，已自动延长 " + extendedSceneCount + " 个镜头");
+            if (adjustedSceneCount > 0) {
+                job.setMessage("已按实际旁白协调 " + adjustedSceneCount + " 个镜头时长");
                 jobRepository.save(job);
             }
 
-            String outputDir = "data/outputs/project_" + projectId;
+            String outputDir = outputDirectory(projectId);
             File dir = new File(outputDir);
             if (!dir.exists()) {
                 boolean created = dir.mkdirs();
@@ -210,8 +219,7 @@ public class VideoService {
                         scene,
                         clip,
                         ffmpeg,
-                        renderDurations.get(i),
-                        voiceDurations.get(i),
+                        sceneTimings.get(i),
                         sourceVideoDurations.get(i),
                         preserveSourceAudio && sourceVideoHasAudio.get(i)
                                 && sourceVideoDurations.get(i) > 0.04, output);
@@ -237,18 +245,24 @@ public class VideoService {
                         job.setMessage(message);
                         jobRepository.save(job);
                     });
+            if (requestedDuration != null && Math.abs(expectedFinalDuration - requestedDuration) > 0.02) {
+                throw new IOException("成片时间线没有达到项目目标时长：目标 " + requestedDuration
+                        + "s，时间线 " + expectedFinalDuration + "s");
+            }
 
             // 临时成片全部验证通过后才替换正式文件，失败时保留上一版 final.mp4。
             job.setScenePhase("VALIDATE");
             job.setProgress(98);
             job.setMessage("正在验证最终成片");
             jobRepository.save(job);
-            validateOutputVideo(stagingOutput.toString(), ffmpeg, expectedFinalDuration, output);
+            validateOutputVideo(stagingOutput.toString(), ffmpeg,
+                    requestedDuration == null ? expectedFinalDuration : requestedDuration, output);
             safeMediaOutputService.promote(stagingOutput, Path.of(finalPath));
             stagingOutput = null;
-            if (extendedSceneCount > 0) {
-                storyboardRepository.saveAll(scenes);
+            for (int i = 0; i < scenes.size(); i++) {
+                narrationTimingService.apply(scenes.get(i), sceneTimings.get(i));
             }
+            storyboardRepository.saveAll(scenes);
 
             List<String> watermarkLines = new ArrayList<>();
             for (Storyboard scene : scenes) {
@@ -270,7 +284,13 @@ public class VideoService {
             job.setProgress(100);
             JobProgress.scene(job, null, scenes.size(), "COMPLETE");
             job.setStatus("COMPLETED");
-            job.setMessage("一键成片完成");
+            long shortened = sceneTimings.stream().filter(t -> "SHORTENED".equals(t.adjustment())).count();
+            long unverified = sceneTimings.stream().filter(t -> t.warning() != null
+                    && t.warning().startsWith("尾部静音检测")).count();
+            job.setMessage("一键成片完成，实际 " + formatSeconds(expectedFinalDuration) + " 秒"
+                    + (requestedDuration != null ? "；符合目标 " + formatSeconds(requestedDuration) + " 秒"
+                    : shortened > 0 ? "；已缩短 " + shortened + " 个镜头的长尾段" : "")
+                    + (unverified > 0 ? "；" + unverified + " 个镜头检测未完成，已保留完整配音" : ""));
             job.setResultPath(finalPath);
             jobRepository.save(job);
 
@@ -377,7 +397,7 @@ public class VideoService {
         }
         requireDimensions(mediaInfo, settings);
         double durationDelta = Math.abs(mediaInfo.durationSeconds() - expectedDurationSeconds);
-        if (durationDelta > 0.5) {
+        if (durationDelta > 2.0 / VideoTransitionPlanner.FRAMES_PER_SECOND + 0.001) {
             throw new IOException("视频生成失败，最终时长与时间线不一致: expected="
                     + expectedDurationSeconds + "s, actual=" + mediaInfo.durationSeconds() + "s");
         }
@@ -402,7 +422,7 @@ public class VideoService {
             Storyboard scene,
             String outputPath,
             String ffmpeg,
-            int renderDuration,
+            double renderDuration,
             double voiceDuration,
             double sourceVideoDuration,
             boolean preserveSourceAudio
@@ -411,15 +431,26 @@ public class VideoService {
                 preserveSourceAudio, VideoOutputSettings.from(scene.getProject()));
     }
 
-    void createSceneVideo(Storyboard scene, String outputPath, String ffmpeg, int renderDuration,
+    void createSceneVideo(Storyboard scene, String outputPath, String ffmpeg, double renderDuration,
                           double voiceDuration, double sourceVideoDuration, boolean preserveSourceAudio,
                           VideoOutputSettings output) throws Exception {
+        double tempo = voiceTempoFor(voiceDuration, renderDuration);
+        var timing = new NarrationTimingService.SceneTiming(renderDuration, voiceDuration, tempo,
+                Math.min(renderDuration, voiceDuration / tempo), voiceDuration, voiceDuration, "PLANNED", null);
+        createSceneVideo(scene, outputPath, ffmpeg, timing, sourceVideoDuration, preserveSourceAudio, output);
+    }
+
+    void createSceneVideo(Storyboard scene, String outputPath, String ffmpeg,
+                          NarrationTimingService.SceneTiming timing, double sourceVideoDuration,
+                          boolean preserveSourceAudio, VideoOutputSettings output) throws Exception {
+        double renderDuration = timing.renderDurationSeconds();
+        double voiceDuration = timing.voiceDurationSeconds();
         String image = scene.getImagePath();
         String apiVideo = scene.getVideoPath();
         String voice = scene.getVoicePath();
         boolean useApiVideo = apiVideo != null && !apiVideo.isBlank();
-        double voiceTempo = voiceTempoFor(voiceDuration, renderDuration);
-        double spokenDuration = Math.min(renderDuration, voiceDuration / voiceTempo);
+        double voiceTempo = timing.voiceTempo();
+        double spokenDuration = Math.min(renderDuration, timing.subtitleDurationSeconds());
 
         List<String> command = new ArrayList<>();
         command.add(ffmpeg);
@@ -450,9 +481,10 @@ public class VideoService {
         filterComplex.add(
                 "[1:a]aresample=48000:async=1:first_pts=0,"
                         + "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                        + "atrim=0:" + formatSeconds(timing.audioTrimEndSeconds()) + ",asetpts=PTS-STARTPTS,"
                         + tempoFilter
                         + "loudnorm=I=-18.0:TP=-2.0:LRA=7,aresample=48000,"
-                        + "apad,atrim=0:" + renderDuration
+                        + "apad,atrim=0:" + formatSeconds(renderDuration)
                         + ",asetpts=PTS-STARTPTS[" + (preserveSourceAudio ? "voice" : "a") + "]"
         );
         if (preserveSourceAudio) {
@@ -484,13 +516,11 @@ public class VideoService {
         if (subtitleText == null || subtitleText.isBlank()) {
             subtitleText = scene.getNarration();
         }
-        boolean titleCard = "片头".equals(scene.getShotType()) || "片尾".equals(scene.getShotType());
-        String cardTitle = titleCard ? scene.getCopywriting() : "";
-        if (titleCard && (cardTitle == null || cardTitle.isBlank())) cardTitle = scene.getNarration();
-        Path subtitlePath = subtitleTimelineService.writeSceneAss(
+        // 片头片尾的中央主标题由模型生成；FFmpeg 只排正常的旁白双语字幕。
+        Path subtitlePath = subtitleTimelineService.writeAss(
                 Path.of(outputPath).resolveSibling("scene_" + scene.getSceneNo() + ".ass"),
                 subtitleText,
-                spokenDuration, output, cardTitle, renderDuration);
+                spokenDuration, output);
         if (Math.abs(voiceTempo - 1.0) > 0.001) {
             log.info("场景 {} 配音从 {}s 以 {} 倍语速校准为约 {}s，贴合 {}s 镜头",
                     scene.getSceneNo(), formatSeconds(voiceDuration), formatSeconds(voiceTempo),
@@ -601,17 +631,18 @@ public class VideoService {
      * 每次转场都会形成时间重叠，因此最终时长为分镜总时长减去转场总时长。
      */
     double composeTimeline(
-            Project project, List<Storyboard> scenes, List<String> clips, List<Integer> sceneDurations,
+            Project project, List<Storyboard> scenes, List<String> clips, List<? extends Number> sceneDurations,
             String outputPath, String ffmpeg
     ) throws Exception {
         return composeTimeline(project, scenes, clips, sceneDurations, outputPath, ffmpeg, message -> {});
     }
 
-    private double composeTimeline(
-            Project project, List<Storyboard> scenes, List<String> clips, List<Integer> sceneDurations,
+    double composeTimeline(
+            Project project, List<Storyboard> scenes, List<String> clips, List<? extends Number> sceneDurations,
             String outputPath, String ffmpeg, java.util.function.Consumer<String> progress
     ) throws Exception {
-        return new BoundedVideoTimelineComposer(ffmpegProcessRunner, transitionPlanner).compose(
+        return new BoundedVideoTimelineComposer(ffmpegProcessRunner, transitionPlanner,
+                MusicMixSettings.fromProject(project)).compose(
                 scenes, clips, sceneDurations, outputPath, ffmpeg, selectTimelineMusic(project, scenes), progress);
     }
 
@@ -660,10 +691,12 @@ public class VideoService {
         return String.format(Locale.ROOT, "%.7f", zoomStep);
     }
 
-    private Duration sceneRenderTimeout(int renderDurationSeconds) {
-        long timeoutSeconds = Math.max(120L, renderDurationSeconds * 20L);
+    private Duration sceneRenderTimeout(double renderDurationSeconds) {
+        long timeoutSeconds = (long) Math.ceil(Math.max(120, renderDurationSeconds * 20));
         return Duration.ofSeconds(Math.min(timeoutSeconds, 1_800L));
     }
+
+    String outputDirectory(Long projectId) { return "data/outputs/project_" + projectId; }
 
     /**
      * 检查 FFmpeg 是否可用

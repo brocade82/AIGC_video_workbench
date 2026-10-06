@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 把分镜字幕拆成适合 16:9 成片的短字幕，并生成 FFmpeg/libass 可读取的 ASS 文件。
+ * 按画幅安全区排版字幕；中文按短句、英文按完整单词分段。
  *
  * 双语输入支持两种形式：
  * 1. 显式调用 writeAss(output, chinese, english, duration)；
@@ -24,7 +24,10 @@ public class SubtitleTimelineService {
 
     static final int MAX_CUE_CHARACTERS = 24;
     private static final int MAX_LINE_CHARACTERS = MAX_CUE_CHARACTERS;
-    private static final int MAX_ENGLISH_LINE_CHARACTERS = 28;
+    private static final int MAX_ENGLISH_CUE_CHARACTERS = 64;
+    private static final java.util.Set<String> ENGLISH_LINK_WORDS = java.util.Set.of(
+            "a", "an", "the", "of", "to", "and", "or", "but", "with", "in", "on", "at", "for",
+            "from", "by", "as", "while", "over", "under");
 
     public Path writeAss(Path outputPath, String text, double spokenDurationSeconds) throws IOException {
         SubtitleLines lines = splitBilingual(text);
@@ -51,7 +54,9 @@ public class SubtitleTimelineService {
         int marginX = (int) Math.round(output.width() * 80.0 / 1280);
         int cueLimit = Math.max(8, Math.min(MAX_CUE_CHARACTERS,
                 (int) ((output.width() - 2.0 * marginX) / (34 * fontScale))));
-        List<SubtitleCue> cues = planCues(primaryText, secondaryText, spokenDurationSeconds, cueLimit);
+        int englishLimit = Math.max(16, Math.min(MAX_ENGLISH_CUE_CHARACTERS,
+                (int) ((output.width() - 2.0 * marginX) / (28 * fontScale * 0.6))));
+        List<SubtitleCue> cues = planCues(primaryText, secondaryText, spokenDurationSeconds, cueLimit, englishLimit);
         if (cues.isEmpty()) {
             return null;
         }
@@ -70,10 +75,13 @@ public class SubtitleTimelineService {
                 .append("BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, ")
                 .append("BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
                 .append(styleLine("Default", "Microsoft YaHei", 34, -1, output.aspectRatio().equals("9:16") ? 96 : 48, marginX, fontScale));
+        if (cues.stream().anyMatch(cue -> !cue.hasSecondaryText() && isEnglish(cue.text()))) {
+            ass.append(styleLine("English", "Arial", 28, 0, output.aspectRatio().equals("9:16") ? 96 : 48, marginX, fontScale));
+        }
         if (bilingual) {
             // 中文在上、英文在下；两条事件共用同一时间段，彼此不叠加。
-            ass.append(styleLine("BilingualZh", "Microsoft YaHei", 32, -1, output.aspectRatio().equals("9:16") ? 110 : 62, marginX, fontScale))
-                    .append(styleLine("BilingualEn", "Arial", 24, 0, output.aspectRatio().equals("9:16") ? 72 : 24, marginX, fontScale));
+            ass.append(styleLine("BilingualZh", "Microsoft YaHei", 32, -1, output.aspectRatio().equals("9:16") ? 138 : 78, marginX, fontScale))
+                    .append(styleLine("BilingualEn", "Arial", 24, 0, output.aspectRatio().equals("9:16") ? 96 : 36, marginX, fontScale));
         }
         ass.append("\n[Events]\n")
                 .append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
@@ -83,7 +91,7 @@ public class SubtitleTimelineService {
                 appendDialogue(ass, cue, "BilingualZh", cue.text(), output.width() - marginX * 2, fontScale);
                 appendDialogue(ass, cue, "BilingualEn", cue.secondaryText(), output.width() - marginX * 2, fontScale);
             } else {
-                appendDialogue(ass, cue, "Default", cue.text(), output.width() - marginX * 2, fontScale);
+                appendDialogue(ass, cue, isEnglish(cue.text()) ? "English" : "Default", cue.text(), output.width() - marginX * 2, fontScale);
             }
         }
 
@@ -96,33 +104,6 @@ public class SubtitleTimelineService {
     public List<SubtitleCue> planCues(String text, double spokenDurationSeconds) {
         SubtitleLines lines = splitBilingual(text);
         return planCues(lines.primary(), lines.secondary(), spokenDurationSeconds);
-    }
-
-    /** 片头片尾在成片上排版标题文字，避免依赖视频模型生成可读汉字。 */
-    public Path writeSceneAss(Path path, String text, double spokenSeconds,
-                             VideoOutputSettings output, String title, double sceneSeconds) throws IOException {
-        Path subtitle = writeAss(path, text, spokenSeconds, output);
-        if (title == null || title.isBlank()) return subtitle;
-        int margin = (int) Math.round(output.width() * 0.08);
-        double scale = Math.min(output.width(), output.height()) / 720.0;
-        String clean = title.replace('\\', '／').replace('{', '（').replace('}', '）')
-                .replace('\r', ' ').replace('\n', ' ').trim();
-        double units = clean.codePoints().mapToDouble(cp -> cp >= 0x2e80 ? 1.0 : 0.6).sum();
-        int size = (int) Math.max(8, Math.min(58 * scale, (output.width() - margin * 2) / Math.max(1, units)));
-        String content = subtitle == null
-                ? "[Script Info]\nScriptType: v4.00+\nPlayResX: " + output.width() + "\nPlayResY: " + output.height()
-                  + "\nWrapStyle: 2\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-                : Files.readString(subtitle, StandardCharsets.UTF_8);
-        String style = "Style: TitleCard,Microsoft YaHei," + size
-                + ",&H00FFFFFF,&H00FFFFFF,&H00202020,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,5,"
-                + margin + "," + margin + ",0,1\n";
-        content = content.replace("[Events]", style + "\n[Events]")
-                + "Dialogue: 3,0:00:00.00," + formatAssTime(sceneSeconds)
-                + ",TitleCard,,0,0,0,,{\\fad(350,350)}" + clean + "\n";
-        Path target = path.toAbsolutePath().normalize();
-        Files.createDirectories(target.getParent());
-        Files.writeString(target, content, StandardCharsets.UTF_8);
-        return target;
     }
 
     public List<SubtitleCue> planBilingualCues(
@@ -138,10 +119,11 @@ public class SubtitleTimelineService {
             String secondaryText,
             double spokenDurationSeconds
     ) {
-        return planCues(primaryText, secondaryText, spokenDurationSeconds, MAX_CUE_CHARACTERS);
+        return planCues(primaryText, secondaryText, spokenDurationSeconds, MAX_CUE_CHARACTERS, MAX_ENGLISH_CUE_CHARACTERS);
     }
 
-    private List<SubtitleCue> planCues(String primaryText, String secondaryText, double spokenDurationSeconds, int cueLimit) {
+    private List<SubtitleCue> planCues(String primaryText, String secondaryText, double spokenDurationSeconds,
+                                      int cueLimit, int englishLimit) {
         if ((primaryText == null || primaryText.isBlank())
                 && (secondaryText == null || secondaryText.isBlank())
                 || spokenDurationSeconds <= 0) {
@@ -150,12 +132,13 @@ public class SubtitleTimelineService {
 
         String primary = normalizeText(primaryText);
         String secondary = normalizeText(secondaryText);
-        List<String> primaryChunks = primary.isBlank()
-                ? List.of()
-                : packClauses(splitClauses(primary), cueLimit);
-        List<String> secondaryChunks = secondary.isBlank()
-                ? List.of()
-                : packClauses(splitClauses(secondary), cueLimit);
+        if (primary.isBlank() || (isEnglish(primary) && containsCjk(secondary))) {
+            String previous = primary;
+            primary = secondary;
+            secondary = previous;
+        }
+        List<String> primaryChunks = chunksFor(primary, cueLimit, englishLimit);
+        List<String> secondaryChunks = chunksFor(secondary, cueLimit, englishLimit);
         int cueCount = Math.max(primaryChunks.size(), secondaryChunks.size());
         if (cueCount == 0) {
             return List.of();
@@ -192,7 +175,8 @@ public class SubtitleTimelineService {
     private String styleLine(String name, String font, int size, int bold, int bottom, int margin, double scale) {
         return "Style: " + name + "," + font + "," + Math.round(size * scale)
                 + ",&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000," + bold
-                + ",0,0,0,100,100,0,0,1,2,0,2," + margin + "," + margin + "," + Math.round(bottom * scale) + ",1\n";
+                + ",0,0,0,100,100,0,0,1," + Math.max(1, Math.round(2 * scale))
+                + ",0,2," + margin + "," + margin + "," + Math.round(bottom * scale) + ",1\n";
     }
 
     private void appendDialogue(StringBuilder ass, SubtitleCue cue, String style, String text, int availableWidth, double scale) {
@@ -255,6 +239,66 @@ public class SubtitleTimelineService {
     private boolean containsLatin(String text) {
         return text.codePoints().anyMatch(codePoint ->
                 (codePoint >= 'a' && codePoint <= 'z') || (codePoint >= 'A' && codePoint <= 'Z'));
+    }
+
+    private boolean isEnglish(String text) {
+        return containsLatin(text) && !containsCjk(text);
+    }
+
+    private List<String> chunksFor(String text, int chineseLimit, int englishLimit) {
+        if (text.isBlank()) return List.of();
+        return isEnglish(text) ? packEnglishWords(text, englishLimit) : packClauses(splitClauses(text), chineseLimit);
+    }
+
+    /** 最少字幕片段数下平衡长度，优先在标点处断开，避免末尾只剩一两个词。 */
+    private List<String> packEnglishWords(String text, int limit) {
+        String[] words = text.split("\\s+");
+        int count = words.length;
+        int[] prefix = new int[count + 1];
+        int[] minimum = new int[count + 1];
+        java.util.Arrays.fill(minimum, count + 1);
+        minimum[0] = 0;
+        for (int end = 1; end <= count; end++) {
+            prefix[end] = prefix[end - 1] + characterCount(words[end - 1]);
+            for (int start = end - 1; start >= 0; start--) {
+                int length = prefix[end] - prefix[start] + end - start - 1;
+                if (length > limit && end - start > 1) break;
+                minimum[end] = Math.min(minimum[end], minimum[start] + 1);
+            }
+        }
+        int groups = minimum[count];
+        double idealLength = (prefix[count] + count - groups) / (double) groups;
+        double[][] cost = new double[groups + 1][count + 1];
+        int[][] previous = new int[groups + 1][count + 1];
+        for (double[] row : cost) java.util.Arrays.fill(row, Double.POSITIVE_INFINITY);
+        cost[0][0] = 0;
+        for (int group = 1; group <= groups; group++) {
+            for (int end = group; end <= count; end++) {
+                for (int start = end - 1; start >= group - 1; start--) {
+                    int length = prefix[end] - prefix[start] + end - start - 1;
+                    if (length > limit && end - start > 1) break;
+                    double balance = Math.pow(length - idealLength, 2);
+                    boolean punctuation = words[end - 1].matches(".*[,.;:!?][\"')]*$");
+                    boolean linkWord = ENGLISH_LINK_WORDS.contains(words[end - 1].toLowerCase(Locale.ROOT));
+                    double candidate = cost[group - 1][start] + balance
+                            + (end < count && !punctuation ? 80 : 0)
+                            + (end < count && linkWord ? 1_000 : 0)
+                            + (end - start == 1 && count > groups ? 400 : 0);
+                    if (candidate < cost[group][end]) {
+                        cost[group][end] = candidate;
+                        previous[group][end] = start;
+                    }
+                }
+            }
+        }
+        List<String> chunks = new ArrayList<>(groups);
+        int end = count;
+        for (int group = groups; group > 0; group--) {
+            int start = previous[group][end];
+            chunks.add(0, String.join(" ", java.util.Arrays.copyOfRange(words, start, end)));
+            end = start;
+        }
+        return chunks;
     }
 
     private List<String> alignChunks(List<String> chunks, int count) {
@@ -368,13 +412,9 @@ public class SubtitleTimelineService {
         return singleLine(text);
     }
 
-    private String wrapText(String text, int maxLineCharacters) {
-        return singleLine(text);
-    }
-
     /**
      * 双语字幕严格保持两条物理行：中文一行、英文一行。
-     * 不再插入 ASS 的 \\N 换行符，长文本通过单条事件的字号缩放适配安全区。
+     * 英文在单词之间切换字幕片段，字号保持一致；极长单词才缩小以适配安全区。
      */
     private String singleLine(String text) {
         if (text == null || text.isBlank()) {
@@ -399,11 +439,9 @@ public class SubtitleTimelineService {
             return 20;
         }
         if ("BilingualEn".equals(style)) {
-            if (length <= 28) return 24;
-            if (length <= 40) return 20;
-            if (length <= 55) return 18;
-            return 16;
+            return 24;
         }
+        if ("English".equals(style)) return 28;
         if ("Default".equals(style)) {
             if (length <= 20) return 34;
             if (length <= 28) return 28;

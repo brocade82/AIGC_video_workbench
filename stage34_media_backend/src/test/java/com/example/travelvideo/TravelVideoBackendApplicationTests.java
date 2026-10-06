@@ -24,6 +24,69 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 		})
 class TravelVideoBackendApplicationTests {
 
+    @Test
+    void persistsVoiceSelectionAndRejectsInvalidChoicesBeforeSaving() {
+        var request = new com.example.travelvideo.controller.WorkbenchController.WorkbenchCreateRequest();
+        request.setTitle("固定声线保存测试"); request.setCity("杭州"); request.setTheme("自然风光");
+        request.setDuration("30s"); request.setVoiceProvider("edge"); request.setVoiceLanguage("zh");
+        request.setVoiceName("zh-CN-YunyangNeural"); request.setVideoProvider("local"); request.setGenerateScript(false);
+        var detail = workbenchController.createProject(request);
+        Long id = ((Number) detail.get("id")).longValue();
+        assertEquals("zh-CN-YunyangNeural", projectRepository.findById(id).orElseThrow().getVoiceName());
+        assertEquals("zh-CN-YunyangNeural", workbenchController.projectDetail(id).get("voiceName"));
+        long before = projectRepository.count();
+        request.setVoiceLanguage("en");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> workbenchController.createProject(request));
+        assertEquals(before, projectRepository.count());
+        request.setVoiceName("en-US-GuyNeural");
+        detail = workbenchController.createProject(request);
+        assertEquals("en-US-GuyNeural", detail.get("voiceName"));
+        request.setVoiceLanguage("zh"); request.setVoiceProvider("xfyun"); request.setScriptOnly(true);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> workbenchController.createProject(request));
+        request.setVoiceName(null); request.setVoiceProvider("edge");
+        detail = workbenchController.createProject(request);
+        assertEquals("auto", detail.get("voiceName"));
+    }
+
+    @Test
+    void acceptsAndPersists480PForEveryAspectRatioWithoutCallingGenerationApis() {
+        for (String ratio : List.of("16:9", "9:16", "1:1")) {
+            var request = new com.example.travelvideo.controller.WorkbenchController.WorkbenchCreateRequest();
+            request.setTitle("480P 输出保存测试"); request.setCity("杭州"); request.setTheme("自然风光");
+            request.setDuration("15s"); request.setVoiceProvider("edge"); request.setVideoProvider("local");
+            request.setGenerateScript(false); request.setAspectRatio(ratio); request.setOutputResolution("480P");
+            var detail = workbenchController.createProject(request);
+            Long id = ((Number) detail.get("id")).longValue();
+            assertEquals("480P", projectRepository.findById(id).orElseThrow().getOutputResolution());
+            var persisted = workbenchController.projectDetail(id);
+            assertEquals("480P", persisted.get("outputResolution"));
+            assertEquals("16:9".equals(ratio) ? 854 : 480, persisted.get("outputWidth"));
+            assertEquals("9:16".equals(ratio) ? 854 : 480, persisted.get("outputHeight"));
+        }
+    }
+
+	@Test
+	void persistsRenderTimingWithoutReplacingStageTwoPlanAndReturnsOptionalFields() {
+		Project project = new Project(); project.setTitle("旁白时长协调测试");
+		project.setCity("杭州"); project.setDuration("90s");
+		project = projectRepository.saveAndFlush(project);
+		Storyboard shot = new Storyboard(); shot.setProject(project); shot.setSceneNo(1);
+		shot.setShotType("正片"); shot.setDuration(6); shot.setStartTime("00:00"); shot.setEndTime("00:06");
+		shot.setVoiceDurationSeconds(2.86); shot.setVoiceSpeechEndSeconds(2.274);
+		shot.setRenderedDurationSeconds(2.92); shot.setTimingAdjustment("SHORTENED");
+		shot.setTimingWarning("旁白短于计划镜头，已缩短过长尾段");
+		shot = storyboardRepository.saveAndFlush(shot);
+		var saved = storyboardRepository.findById(shot.getId()).orElseThrow();
+		assertEquals(6, saved.getDuration()); assertEquals("00:06", saved.getEndTime());
+		assertEquals(2.92, saved.getRenderedDurationSeconds());
+		var detail = workbenchController.projectDetail(project.getId());
+		var shots = (List<java.util.Map<String, Object>>) detail.get("storyboards");
+		assertEquals(6, shots.get(0).get("duration"));
+		assertEquals(2.92, shots.get(0).get("renderedDurationSeconds"));
+		assertEquals("SHORTENED", shots.get(0).get("timingAdjustment"));
+		assertEquals("90s", projectRepository.findById(project.getId()).orElseThrow().getDuration());
+	}
+
 	@Test
 	void persistsSingleSceneTargetAndRecognizesQueuedJobs() {
 		var job = new com.example.travelvideo.entity.Job();

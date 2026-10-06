@@ -7,21 +7,31 @@ export type LicenseStatus = 'authorized' | 'pending' | 'blocked'
 export type Severity = 'low' | 'medium' | 'high'
 export type WatermarkAlgorithm = 'LSB-PIXEL' | 'DCT-SIM' | 'METADATA'
 
+export interface VoiceOption {
+  id: string
+  label: string
+  language: VoiceLanguage
+  traits?: string
+  description?: string
+}
+
 export interface MediaProviderOption {
   id: string
   label: string
   available: boolean
+  status?: 'available' | 'unconfigured' | 'pending'
   description: string
   languages?: VoiceLanguage[]
+  voices?: VoiceOption[]
 }
 
 export interface MediaOptions {
   outputFormats?: {
     aspectRatios: Array<{ id: '16:9' | '9:16' | '1:1'; label: string }>
-    resolutions: Array<'720P' | '1080P' | '2K'>
+    resolutions: Array<'480P' | '720P' | '1080P' | '2K'>
     fitModes: Array<{ id: 'cover' | 'contain'; label: string }>
     defaultAspectRatio: '16:9' | '9:16' | '1:1'
-    defaultResolution: '720P' | '1080P' | '2K'
+    defaultResolution: '480P' | '720P' | '1080P' | '2K'
     defaultFitMode: 'cover' | 'contain'
   }
   voiceProviders: MediaProviderOption[]
@@ -34,15 +44,23 @@ export interface MediaOptions {
   defaultMusicProvider: string
 }
 
+export interface VideoTechnicalParams { videoFps: number; videoSteps: number; videoSeed: number }
+
 export interface GenerateParams {
+  videoFps?: number
+  videoSteps?: number
+  videoSeed?: number
   aspectRatio?: '16:9' | '9:16' | '1:1'
-  outputResolution?: '720P' | '1080P' | '2K'
+  outputResolution?: '480P' | '720P' | '1080P' | '2K'
   fitMode?: 'cover' | 'contain'
   voiceProvider?: string
   voiceLanguage?: VoiceLanguage
+  voiceName?: string
   videoProvider?: string
   musicProvider?: string
   musicPrompt?: string
+  musicVolumePercent?: number
+  musicDuckingEnabled?: boolean
   city: string
   scenic: string
   theme: string
@@ -72,6 +90,7 @@ export interface StoryboardShot {
   emotion: string
   duration: number
   sceneKey: string
+  timingWarning?: string
   sceneType?: string
   cameraMovement?: string
   transition?: string
@@ -106,13 +125,18 @@ export interface Stage2CandidateImage {
 
 export interface Stage2Material {
   filename: string
-  kind: 'image' | 'text'
+  kind: 'text'
   size: number
-  image_url?: string
   url?: string
 }
 
 export interface GenerateTask {
+  copywriting?: string
+  contentArchiveId?: string | null
+  contentNeedsStoryboard?: boolean
+  contentPlan?: Record<string, unknown>
+  originalRequirements?: string
+  stage2ArchiveId?: string | null
   ragSources?: Array<{material_name: string; scene_type: string; snippet: string}>
   id: string
   serialNo?: number
@@ -128,6 +152,7 @@ export interface GenerateTask {
   shots: StoryboardShot[]
   videoUrl?: string
   coverUrl?: string
+  musicUrl?: string
   videoReady?: boolean
   renderOutdated?: boolean
   renderJobId?: number
@@ -138,6 +163,27 @@ export interface GenerateTask {
   estimatedSizeMb?: number
   backendSynced?: boolean
   error?: string
+}
+
+export interface GenerationRecord {
+  id: string
+  projectId: number
+  storyboardId?: number | null
+  sceneNo?: number | null
+  jobId?: number | null
+  kind: 'STAGE2' | 'VIDEO' | 'VOICE' | 'MUSIC'
+  provider: string
+  status: 'PREPARING' | 'SUBMITTING' | 'COMPLETED' | 'REUSED' | 'FAILED'
+  createdAt: string
+  finishedAt?: string
+  requestSent: boolean
+  reusedFrom?: string
+  remoteTaskId?: string
+  resultPath?: string
+  errorType?: string
+  basis?: Record<string, unknown>
+  input?: Record<string, any>
+  response?: unknown
 }
 
 export interface MediaJob {

@@ -32,6 +32,14 @@ class ImageGenerationRunnerTest {
         ImageGenerationJob job = new ImageGenerationJob(); job.setId(7L); job.setProvider("fixture");
         job.setModel("本地固件"); job.setPrompt("西湖"); job.setNegativePrompt("");
         job.setWidth(64); job.setHeight(64); job.setTotal(2); job.setStatus("QUEUED");
+        var sourceBytes = new java.io.ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB), "png", sourceBytes);
+        var inputService = new ImageGenerationInputService(temp.toString());
+        String referenceId = (String) inputService.save(new org.springframework.mock.web.MockMultipartFile(
+                "file", "参考图.png", "image/png", sourceBytes.toByteArray())).get("id");
+        job.setMode("image-to-image"); job.setReferenceImageIds(referenceId);
+        job.setSteps(8); job.setCfg(1.5); job.setDenoise(0.75); job.setSampler("euler"); job.setScheduler("simple");
+        job.setFitMode("裁剪"); job.setRefImageSize("768"); job.setOptimizePrompt(false); job.setOptimizerLanguage("English");
         when(jobs.findById(7L)).thenReturn(Optional.of(job));
         var first = new ImageGenerationItem(); first.setJobId(7L); first.setImageNo(1); first.setSeed(100L);
         var second = new ImageGenerationItem(); second.setJobId(7L); second.setImageNo(2); second.setSeed(101L);
@@ -46,6 +54,8 @@ class ImageGenerationRunnerTest {
             public String label() { return "本地固件"; }
             public boolean isConfigured() { return true; }
             public void generate(Request input, Path output, String resume, Consumer<String> submitted) throws Exception {
+                assertEquals("image-to-image", input.mode()); assertEquals(List.of(inputService.resolve(referenceId)), input.referenceImages());
+                assertEquals(new WorkbenchImageProvider.Settings(8, 1.5, 0.75, "euler", "simple", "裁剪", "768", false, "English"), input.settings());
                 calledSeeds.add(input.seed());
                 if (resume == null) submitted.accept("remote-" + input.seed());
                 if (input.seed() == 101L && failures.getAndIncrement() == 0) throw new java.io.IOException("下载暂时失败");

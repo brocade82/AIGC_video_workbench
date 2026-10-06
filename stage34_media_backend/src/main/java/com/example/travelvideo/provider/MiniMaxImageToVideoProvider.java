@@ -80,6 +80,9 @@ public class MiniMaxImageToVideoProvider {
                 "resolution", config.getResolution(),
                 "duration", duration,
                 "ratio", config.getRatio());
+        com.example.travelvideo.service.GenerationInputRecorder.submitted(Map.of(
+                "prompt", text, "model", config.getModel(), "resolution", config.getResolution(),
+                "duration", duration, "ratio", config.getRatio(), "referenceImage", image.getFileName().toString()));
 
         HttpRequest request = authenticatedRequest(apiUrl(config.getCreatePath()))
                 .header("Content-Type", "application/json")
@@ -93,6 +96,7 @@ public class MiniMaxImageToVideoProvider {
         if (taskId.isBlank()) {
             throw new IOException("MiniMax 创建任务响应缺少 task_id：" + apiError(root));
         }
+        com.example.travelvideo.service.GenerationInputRecorder.remoteTask(taskId);
         return taskId;
     }
 

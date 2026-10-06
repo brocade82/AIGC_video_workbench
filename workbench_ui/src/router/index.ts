@@ -9,6 +9,7 @@ const router = createRouter({
       component: AppLayout,
       redirect: '/generate',
       children: [
+        { path: 'content/:id?', name: 'content', component: () => import('@/views/ContentView.vue'), meta: { title: '内容策划与文案' } },
         {
           path: 'generate',
           name: 'generate',
@@ -40,7 +41,7 @@ const router = createRouter({
           meta: { title: '素材库' }
         },
         {
-          path: 'images', name: 'images', component: () => import('@/views/ImageGenerateView.vue'), meta: { title: 'AI 文生图' }
+          path: 'images', name: 'images', component: () => import('@/views/ImageGenerateView.vue'), meta: { title: 'AI 图片生成' }
         },
         {
           path: 'videos',

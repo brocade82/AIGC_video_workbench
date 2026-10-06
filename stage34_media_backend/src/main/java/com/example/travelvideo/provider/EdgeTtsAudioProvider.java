@@ -2,6 +2,7 @@ package com.example.travelvideo.provider;
 
 import lombok.extern.slf4j.Slf4j;
 import com.example.travelvideo.service.VoiceLanguage;
+import com.example.travelvideo.service.EdgeVoiceCatalog;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -46,7 +47,13 @@ public class EdgeTtsAudioProvider {
 
     public String generateVoice(String text, String emotion, String outputPath,
                                 Double targetDurationSeconds, String language) throws Exception {
+        return generateVoice(text, emotion, outputPath, targetDurationSeconds, language, EdgeVoiceCatalog.AUTO);
+    }
+
+    public String generateVoice(String text, String emotion, String outputPath,
+                                Double targetDurationSeconds, String language, String voiceName) throws Exception {
         String normalizedLanguage = VoiceLanguage.normalize(language);
+        String selectedVoice = voiceFor(emotion, normalizedLanguage, voiceName);
         File output = new File(outputPath);
         if (output.getParentFile() != null) {
             Files.createDirectories(output.getParentFile().toPath());
@@ -54,6 +61,9 @@ public class EdgeTtsAudioProvider {
         Path textFile = Files.createTempFile("edge_voice_", ".txt");
         Files.writeString(textFile, text == null ? "" : text, StandardCharsets.UTF_8);
         SpeechStyle speechStyle = speechStyleFor(text, emotion, targetDurationSeconds, normalizedLanguage);
+        com.example.travelvideo.service.GenerationInputRecorder.submitted(java.util.Map.of(
+                "text", text == null ? "" : text, "language", normalizedLanguage,
+                "voice", selectedVoice, "rate", speechStyle.rate(), "pitch", speechStyle.pitch()));
 
         String lastError = "unknown";
         for (int attempt = 1; attempt <= 3; attempt++) {
@@ -67,7 +77,7 @@ public class EdgeTtsAudioProvider {
             command.add("--output");
             command.add(output.getAbsolutePath());
             command.add("--voice");
-            command.add(voiceFor(emotion, normalizedLanguage));
+            command.add(selectedVoice);
             command.addAll(tuningArguments(speechStyle));
 
             ProcessBuilder builder = new ProcessBuilder(command);
@@ -83,7 +93,7 @@ public class EdgeTtsAudioProvider {
             } else if (!output.exists() || output.length() == 0) {
                 lastError = "Edge TTS 输出为空: " + processOutput;
             } else {
-                log.info("Edge TTS 生成成功: {} ({} bytes)", outputPath, output.length());
+                log.info("Edge TTS 生成成功: {}，声线 {} ({} bytes)", outputPath, selectedVoice, output.length());
                 return outputPath;
             }
             if (attempt < 3) {
@@ -182,6 +192,11 @@ public class EdgeTtsAudioProvider {
             return "zh-CN-XiaoyiNeural";
         }
         return "zh-CN-XiaoxiaoNeural";
+    }
+
+    String voiceFor(String emotion, String language, String voiceName) {
+        String selected = EdgeVoiceCatalog.normalize(language, voiceName);
+        return EdgeVoiceCatalog.AUTO.equals(selected) ? voiceFor(emotion, language) : selected;
     }
 
     record SpeechStyle(String rate, String pitch) {

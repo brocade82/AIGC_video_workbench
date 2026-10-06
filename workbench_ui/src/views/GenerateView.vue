@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { MagicStick, UploadFilled } from '@element-plus/icons-vue'
-import type { AssetItem, GenerateParams, ImageOrigin, MediaOptions } from '@/types'
+import type { AssetItem, GenerateParams, ImageOrigin, MediaOptions, VoiceOption } from '@/types'
 import { fetchAssetCatalog, fetchMediaOptions } from '@/api/modules'
 import { audiences, cities, scenicSites, styles, themes } from '@/utils/mock'
 import { useTaskStore } from '@/stores/tasks'
@@ -11,11 +11,14 @@ import { mapAsset, useAssetStore } from '@/stores/assets'
 import SceneThumb from '@/components/SceneThumb.vue'
 import ImageOriginTag from '@/components/ImageOriginTag.vue'
 import Stage2Materials from '@/components/Stage2Materials.vue'
+import VideoTechnicalSettings from '@/components/VideoTechnicalSettings.vue'
 import { checkText } from '@/utils/safety'
 import { outputLabel, outputStyle } from '@/utils/videoOutput'
 import { durationChoices } from '@/utils/videoDuration'
+import { providerOptionLabel } from '@/utils/mediaProvider'
 
 const router = useRouter()
+const route = useRoute()
 const taskStore = useTaskStore()
 const assetStore = useAssetStore()
 const sourceInput = ref('')
@@ -23,6 +26,7 @@ const uploadOrigin = ref<ImageOrigin>('UNKNOWN')
 const uploadedAssets = ref<AssetItem[]>([])
 const uploadingCount = ref(0)
 const imagePickerOpen = ref(false)
+const materialsExpanded = ref(false)
 const libraryImages = ref<AssetItem[]>([])
 const libraryPage = ref(1)
 const libraryOrigin = ref<'' | 'REAL' | 'AI'>('')
@@ -48,8 +52,10 @@ const form = reactive<GenerateParams>({
   aspectRatio: '16:9',
   outputResolution: '720P',
   fitMode: 'cover',
+  videoFps: 24, videoSteps: 20, videoSeed: -1,
   voiceProvider: 'edge',
   voiceLanguage: 'zh',
+  voiceName: 'auto',
   videoProvider: 'comfyui-cloud-new',
   musicProvider: 'none',
   musicPrompt: '',
@@ -59,21 +65,28 @@ const form = reactive<GenerateParams>({
 
 const mediaOptions = ref<MediaOptions | null>(null)
 const mediaOptionsError = ref('')
+const nativeVideoResolution = computed(() => ['comfyui-cloud', 'comfyui-cloud-new'].includes(form.videoProvider ?? ''))
+const technical = computed({
+  get: () => ({ videoFps: form.videoFps ?? 24, videoSteps: form.videoSteps ?? 20, videoSeed: form.videoSeed ?? -1 }),
+  set: (value) => Object.assign(form, value)
+})
 
 async function loadMediaOptions() {
   mediaOptionsError.value = ''
   try {
     const options = await fetchMediaOptions()
     mediaOptions.value = options
-    if (!options.outputFormats || !options.voiceLanguages) {
+    if (!options.outputFormats || !options.voiceLanguages
+        || !options.voiceProviders.find((provider) => provider.id === 'edge')?.voices) {
       mediaOptions.value = null
-      throw new Error('请更新并重启后端以加载时长和配音语言配置')
+      throw new Error('请更新并重启后端以加载时长、配音语言和声线配置')
     }
     form.aspectRatio = options.outputFormats.defaultAspectRatio
     form.outputResolution = options.outputFormats.defaultResolution
     form.fitMode = options.outputFormats.defaultFitMode
     form.voiceProvider = options.defaultVoiceProvider
     form.voiceLanguage = options.defaultVoiceLanguage || 'zh'
+    form.voiceName = 'auto'
     form.videoProvider = options.defaultVideoProvider
     form.musicProvider = options.defaultMusicProvider
   } catch (error) {
@@ -82,7 +95,13 @@ async function loadMediaOptions() {
       ? error.message : '服务选项加载失败，请检查后端连接后重试'
   }
 }
-onMounted(loadMediaOptions)
+onMounted(async () => {
+  await loadMediaOptions()
+  if (route.query.pickImages === '1') {
+    openImagePicker()
+    await router.replace({ path: route.path, query: { ...route.query, pickImages: undefined }, hash: route.hash })
+  }
+})
 
 const activeAssetCategory = ref<AssetCategoryKey>('city')
 const selectedAssetValues = reactive<Record<AssetCategoryKey, string>>({
@@ -110,6 +129,18 @@ const selectedVoiceLabel = computed(() => mediaOptions.value?.voiceProviders
 const selectedVoiceLanguages = computed(() => mediaOptions.value?.voiceProviders
   .find((option) => option.id === form.voiceProvider)?.languages ?? ['zh'])
 const selectedVoiceLanguageLabel = computed(() => form.voiceLanguage === 'en' ? '英文' : '中文')
+const selectedVoiceNames = computed(() => mediaOptions.value?.voiceProviders
+  .find((option) => option.id === form.voiceProvider)?.voices
+  ?.filter((voice) => voice.language === (form.voiceLanguage || 'zh')) ?? [])
+const selectedVoice = computed(() => selectedVoiceNames.value.find((voice) => voice.id === form.voiceName))
+function voiceOptionLabel(voice: VoiceOption) {
+  return voice.traits ? `${voice.label} · ${voice.traits}` : voice.label
+}
+const selectedVoiceNameLabel = computed(() => form.voiceProvider !== 'edge' ? '平台默认'
+  : selectedVoice.value ? voiceOptionLabel(selectedVoice.value) : '自动选择')
+watch([() => form.voiceProvider, () => form.voiceLanguage, selectedVoiceNames], () => {
+  if (!selectedVoiceNames.value.some((voice) => voice.id === form.voiceName)) form.voiceName = 'auto'
+})
 watch(() => form.voiceProvider, () => {
   if (!selectedVoiceLanguages.value.includes(form.voiceLanguage || 'zh')) {
     form.voiceLanguage = 'zh'
@@ -190,9 +221,14 @@ async function loadLibraryImages() {
 }
 
 function openImagePicker() {
+  materialsExpanded.value = true
   imagePickerOpen.value = true
   if (libraryPage.value === 1) void loadLibraryImages()
   else libraryPage.value = 1
+}
+
+function syncMaterialsExpanded(event: Event) {
+  materialsExpanded.value = (event.target as HTMLDetailsElement).open
 }
 
 function chooseExistingImage(asset: AssetItem) {
@@ -233,6 +269,11 @@ async function submit() {
     ElMessage.warning('当前配音服务不支持所选语言，请调整服务或语言')
     return
   }
+  if (form.voiceProvider === 'edge' && form.voiceName !== 'auto'
+      && !selectedVoiceNames.value.some((voice) => voice.id === form.voiceName)) {
+    ElMessage.warning('请选择与配音语言匹配的声线')
+    return
+  }
   const findings = checkText(`${form.city}${form.scenic}${form.theme}${form.audience}${form.style}${form.dialogue}${form.musicPrompt || ''}`)
   if (findings.some((f) => f.severity === 'high')) {
     ElMessage.error('生成参数未通过内容安全预检，请修改后重试')
@@ -241,6 +282,10 @@ async function submit() {
   submitting.value = true
   try {
     const id = await taskStore.createTask({ ...form }, scriptOnly.value)
+    const warningCount = taskStore.findTask(id)?.shots.filter((shot) => shot.timingWarning).length || 0
+    if (warningCount) {
+      ElMessage.warning({ message: `${warningCount} 个分镜有旁白或字幕节奏提醒，可在分镜工作台查看；任务可继续生成。`, duration: 6000 })
+    }
     if (scriptOnly.value) {
       ElMessage.success('文案与分镜已生成，可编辑后再生成视频')
       router.push(`/storyboard/${id}`)
@@ -250,7 +295,9 @@ async function submit() {
       router.push('/tasks')
     }
   } catch (error: any) {
-    ElMessage.error(error?.message || '文案与分镜生成失败，请重试')
+    const body = error?.response?.data
+    ElMessage.error({ message: body?.message || error?.message || '文案与分镜生成失败，请重试',
+      duration: body?.errorCode === 'NARRATION_TIMING_BUDGET' ? 12000 : 5000 })
   } finally {
     submitting.value = false
   }
@@ -288,12 +335,13 @@ async function submit() {
             <el-form-item label="目标人群"><el-select v-model="form.audience"><el-option v-for="audience in audiences" :key="audience" :label="audience" :value="audience" /></el-select></el-form-item>
             <el-form-item label="目标时长"><el-select v-model="form.duration"><el-option v-for="seconds in durationChoices" :key="seconds" :label="seconds === 180 ? '3 分钟' : `${seconds} 秒`" :value="seconds" /></el-select></el-form-item>
           </div>
-          <el-form-item label="对白或补充要求（可选）" class="last-field">
-            <el-input v-model="form.dialogue" type="textarea" :rows="3" resize="vertical" maxlength="300" show-word-limit placeholder="例如：突出适合亲子游的路线，语气轻松；留空则自动生成文案" class="dialogue-input" />
+          <el-form-item label="创作要求／补充说明（可选）" class="last-field">
+            <el-input v-model="form.dialogue" type="textarea" :rows="3" resize="vertical" maxlength="300" show-word-limit placeholder="例如：介绍亲子游路线，使用黄昏逆光画面、缓慢推进镜头；留空则自动策划" class="dialogue-input" />
+            <span class="field-help">用于策划、文案和分镜生成；具体镜头可在分镜工作台继续调整。</span>
           </el-form-item>
         </fieldset>
 
-        <details class="band form-section materials-section">
+        <details class="band form-section materials-section" :open="materialsExpanded" @toggle="syncMaterialsExpanded">
           <summary class="materials-summary"><span class="section-number">2</span><div><h2>自定义素材 <span class="optional-label">可选</span></h2><p>{{ form.customAssets.length ? `已选用 ${form.customAssets.length} 张图片` : '使用自己的图片，或从素材库选择' }}</p></div><span class="expand-label">展开 / 收起</span></summary>
           <div class="materials-content">
           <el-form-item label="上传素材">
@@ -345,23 +393,28 @@ async function submit() {
           <div class="section-heading"><span class="section-number">3</span><div><h2>输出设置</h2><p>选择视频画幅、分辨率和画面适配方式。</p></div></div>
           <div class="form-grid">
             <el-form-item label="宽高比"><el-select v-model="form.aspectRatio" :disabled="!mediaOptions"><el-option v-for="option in mediaOptions?.outputFormats?.aspectRatios ?? []" :key="option.id" :label="option.label" :value="option.id" /></el-select></el-form-item>
-            <el-form-item label="输出分辨率"><el-select v-model="form.outputResolution" :disabled="!mediaOptions"><el-option v-for="option in mediaOptions?.outputFormats?.resolutions ?? []" :key="option" :label="option === '2K' ? '2K 超清' : option" :value="option" /></el-select></el-form-item>
+            <el-form-item label="输出分辨率"><el-select v-model="form.outputResolution" :disabled="!mediaOptions"><el-option v-for="option in mediaOptions?.outputFormats?.resolutions ?? []" :key="option" :label="option === '480P' ? '480P 标清' : option === '2K' ? '2K 超清' : option" :value="option" /></el-select></el-form-item>
             <el-form-item label="画面适配方式" class="full-field last-field"><el-select v-model="form.fitMode" :disabled="!mediaOptions"><el-option v-for="option in mediaOptions?.outputFormats?.fitModes ?? []" :key="option.id" :label="option.label" :value="option.id" /></el-select><span class="field-help">{{ form.fitMode === 'contain' ? '保留完整画面，比例不一致时添加黑边。' : '填满视频画幅，比例不一致时裁去画面边缘。' }}</span></el-form-item>
           </div>
-          <p class="output-note">{{ outputLabel(form) }}<span>画幅示意可在右侧查看，清晰度取决于素材与生成服务。</span></p>
+          <p class="output-note">{{ outputLabel(form) }}<span>{{ nativeVideoResolution ? '云端视频生成与成片使用相同分辨率；2K 生成需要更长时间。' : '成片按所选分辨率输出，生成画质取决于服务支持。' }}</span></p>
+          <details v-if="nativeVideoResolution" class="video-technical"><summary>高级生成参数</summary><VideoTechnicalSettings v-model="technical" :disabled="submitting" /></details>
         </fieldset>
 
         <fieldset class="band form-section service-section">
           <legend class="sr-only">生成服务</legend>
-          <div class="section-heading"><span class="section-number">4</span><div><h2>生成服务</h2><p>未配置的服务不可选择，重试时沿用本次选择。</p></div></div>
+          <div class="section-heading"><span class="section-number">4</span><div><h2>生成服务</h2><p>未配置或待接入的服务不可选择，重试时沿用本次选择。</p></div></div>
           <el-form-item label="视频生成服务">
             <el-select v-model="form.videoProvider" :disabled="!mediaOptions" placeholder="选择视频生成服务" popper-class="media-provider-popup">
-              <el-option v-for="option in mediaOptions?.videoProviders ?? []" :key="option.id" :label="option.available ? option.label : `${option.label}（未配置）`" :value="option.id" :disabled="!option.available"><span>{{ option.label }}</span><small>{{ option.available ? option.description : `未配置 · ${option.description}` }}</small></el-option>
+              <el-option v-for="option in mediaOptions?.videoProviders ?? []" :key="option.id" :label="providerOptionLabel(option)" :value="option.id" :disabled="!option.available"><span>{{ providerOptionLabel(option) }}</span><small>{{ option.description }}</small></el-option>
             </el-select>
             <span v-if="selectedVideoDescription" class="field-help">{{ selectedVideoDescription }}</span>
           </el-form-item>
           <div class="form-grid">
-            <el-form-item label="配音服务"><el-select v-model="form.voiceProvider" :disabled="!mediaOptions" placeholder="选择配音服务"><el-option v-for="option in mediaOptions?.voiceProviders ?? []" :key="option.id" :label="option.available ? option.label : `${option.label}（未配置）`" :value="option.id" :disabled="!option.available" /></el-select></el-form-item>
+            <el-form-item label="配音服务">
+              <el-select v-model="form.voiceProvider" :disabled="!mediaOptions" placeholder="选择配音服务" popper-class="media-provider-popup">
+                <el-option v-for="option in mediaOptions?.voiceProviders ?? []" :key="option.id" :label="providerOptionLabel(option)" :value="option.id" :disabled="!option.available"><span>{{ providerOptionLabel(option) }}</span><small>{{ option.description }}</small></el-option>
+              </el-select>
+            </el-form-item>
             <el-form-item label="配音语言">
               <el-select v-model="form.voiceLanguage" :disabled="!mediaOptions" placeholder="选择配音语言">
                 <el-option v-for="option in mediaOptions?.voiceLanguages ?? []" :key="option.id" :value="option.id"
@@ -371,7 +424,24 @@ async function submit() {
               <span class="field-help">{{ form.voiceLanguage === 'en' ? '朗读英文旁白，保留中英双语字幕。' : '朗读中文旁白，保留中英双语字幕。' }}</span>
             </el-form-item>
           </div>
-          <el-form-item label="背景音乐服务"><el-select v-model="form.musicProvider" :disabled="!mediaOptions" placeholder="选择背景音乐服务"><el-option v-for="option in mediaOptions?.musicProviders ?? []" :key="option.id" :label="option.available ? option.label : `${option.label}（未配置）`" :value="option.id" :disabled="!option.available" /></el-select></el-form-item>
+          <el-form-item label="配音声线">
+            <el-select v-model="form.voiceName" :disabled="!mediaOptions || form.voiceProvider !== 'edge'" filterable placeholder="选择配音声线" popper-class="media-provider-popup">
+              <el-option :label="form.voiceProvider === 'edge' ? '自动选择' : '平台默认声线'" value="auto" />
+              <el-option v-for="voice in selectedVoiceNames" :key="voice.id" :label="voiceOptionLabel(voice)" :value="voice.id">
+                <span>{{ voiceOptionLabel(voice) }}</span><small v-if="voice.description">{{ voice.description }}</small>
+              </el-option>
+            </el-select>
+            <span v-if="selectedVoice?.description" class="field-help">{{ selectedVoice.description }} 声线特点供选声参考，听感会受台词和语速影响。</span>
+            <span v-else class="field-help">{{ form.voiceProvider !== 'edge' ? '该服务使用平台默认声线。'
+              : form.voiceLanguage === 'en' ? '自动使用默认英文声线；也可指定整片使用的固定声线。'
+              : '自动按分镜情绪选择；也可指定整片使用的固定声线。' }}</span>
+          </el-form-item>
+          <el-form-item label="背景音乐服务">
+            <el-select v-model="form.musicProvider" :disabled="!mediaOptions" placeholder="选择背景音乐服务" popper-class="media-provider-popup">
+              <el-option v-for="option in mediaOptions?.musicProviders ?? []" :key="option.id" :label="providerOptionLabel(option)" :value="option.id" :disabled="!option.available"><span>{{ providerOptionLabel(option) }}</span><small>{{ option.description }}</small></el-option>
+            </el-select>
+            <span v-if="form.musicProvider !== 'none'" class="field-help">{{ mediaOptions?.musicProviders.find(option => option.id === form.musicProvider)?.description }}</span>
+          </el-form-item>
           <el-form-item v-if="form.musicProvider !== 'none'" label="背景音乐描述（可选）" class="last-field"><el-input v-model="form.musicPrompt" type="textarea" :rows="2" maxlength="300" placeholder="例如：轻柔的国风音乐，以古筝为主；留空则自动推荐" /></el-form-item>
           <p v-else class="field-help music-note">不额外生成背景音乐时，有原生音轨的视频片段仍会保留原声。</p>
         </fieldset>
@@ -389,6 +459,7 @@ async function submit() {
           <div><dt>选用素材</dt><dd>{{ form.customAssets.length ? `${form.customAssets.length} 张已授权图片` : '自动匹配图片素材' }}</dd></div>
           <div><dt>视频服务</dt><dd>{{ selectedVideoLabel }}</dd></div>
           <div><dt>配音服务</dt><dd>{{ selectedVoiceLabel }} · {{ selectedVoiceLanguageLabel }}</dd></div>
+          <div><dt>配音声线</dt><dd>{{ selectedVoiceNameLabel }}</dd></div>
           <div><dt>背景音乐</dt><dd>{{ selectedMusicLabel }}</dd></div>
         </dl>
         <div v-if="form.dialogue.trim()" class="dialogue-preview"><span>补充要求</span><p>{{ form.dialogue.trim() }}</p></div>

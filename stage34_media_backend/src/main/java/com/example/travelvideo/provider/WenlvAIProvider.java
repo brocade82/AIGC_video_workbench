@@ -134,6 +134,23 @@ public class WenlvAIProvider implements AIProvider {
             String city, String scenicSpot, String theme, String targetAudience, String videoStyle,
             String duration, String customMaterials, String aspectRatio) {
 
+        return generateFullStoryboard(city, scenicSpot, theme, targetAudience, videoStyle,
+                duration, customMaterials, aspectRatio, "zh");
+    }
+
+    public GenerateResponseDto generateFullStoryboard(
+            String city, String scenicSpot, String theme, String targetAudience, String videoStyle,
+            String duration, String customMaterials, String aspectRatio, String voiceLanguage) {
+
+        return generateFullStoryboard(city, scenicSpot, theme, targetAudience, videoStyle, duration,
+                customMaterials, aspectRatio, voiceLanguage, null, null, null, "full");
+    }
+
+    public GenerateResponseDto generateFullStoryboard(
+            String city, String scenicSpot, String theme, String targetAudience, String videoStyle,
+            String duration, String customMaterials, String aspectRatio, String voiceLanguage,
+            com.fasterxml.jackson.databind.JsonNode contentPlan, String copywriting, String title, String mode) {
+
         GenerateRequestDto requestDto = new GenerateRequestDto();
         requestDto.setCity(city);
         requestDto.setScenicSpot(scenicSpot != null ? scenicSpot : "");
@@ -143,6 +160,13 @@ public class WenlvAIProvider implements AIProvider {
         requestDto.setDuration(com.example.travelvideo.service.VideoDurationSettings.stage2Duration(duration));
         requestDto.setCustomMaterials(com.example.travelvideo.service.VideoDurationSettings.stage2Materials(duration, customMaterials));
         requestDto.setAspectRatio(aspectRatio);
+        requestDto.setVoiceLanguage(com.example.travelvideo.service.VoiceLanguage.normalize(voiceLanguage));
+        requestDto.setTargetDurationSeconds(com.example.travelvideo.service.VideoDurationSettings.seconds(duration));
+        requestDto.setContentPlanOverride(contentPlan == null ? null : objectMapper.convertValue(contentPlan,
+                new com.fasterxml.jackson.core.type.TypeReference<java.util.Map<String, Object>>() {}));
+        requestDto.setCopywritingOverride(copywriting);
+        requestDto.setTitleOverride(title);
+        requestDto.setGenerationMode(mode);
 
         String url = apiProperties.getBaseUrl() + apiProperties.getGeneratePath();
 
@@ -156,11 +180,16 @@ public class WenlvAIProvider implements AIProvider {
             log.info("调用项目A API: {}", url);
             log.debug("请求参数: {}", requestDto);
 
-            ResponseEntity<GenerateResponseDto> responseEntity = restTemplate.postForEntity(
-                    url, requestEntity, GenerateResponseDto.class);
+            com.example.travelvideo.service.GenerationInputRecorder.submitted(requestDto);
+            ResponseEntity<String> responseEntity = restTemplate.postForEntity(
+                    url, requestEntity, String.class);
 
             if (responseEntity.getStatusCode().is2xxSuccessful()) {
-                GenerateResponseDto response = responseEntity.getBody();
+                String body = responseEntity.getBody();
+                if (body == null || body.isBlank()) throw new IllegalArgumentException("阶段二返回为空");
+                GenerateResponseDto response = objectMapper.readValue(body, GenerateResponseDto.class);
+                response.setRawResponseJson(body);
+                com.example.travelvideo.service.GenerationInputRecorder.response(objectMapper.readTree(body));
                 log.info("项目A API调用成功，生成标题: {}", response.getTitle());
                 return response;
             } else {
@@ -168,11 +197,43 @@ public class WenlvAIProvider implements AIProvider {
             }
         } catch (HttpClientErrorException | HttpServerErrorException e) {
             log.error("项目A API HTTP错误: {}, 响应: {}", e.getStatusCode(), e.getResponseBodyAsString());
-            throw new RuntimeException("项目A API调用失败: " + e.getMessage(), e);
+            try {
+                var detail = objectMapper.readTree(e.getResponseBodyAsString()).path("detail");
+                if ("NARRATION_TIMING_BUDGET".equals(detail.path("code").asText())) {
+                    var issues = detail.path("issues").isArray()
+                            ? objectMapper.convertValue(detail.path("issues"), java.util.List.class) : java.util.List.of();
+                    throw new Stage2NarrationBudgetException(detail.path("message").asText("旁白预算未通过"), issues, e);
+                }
+            } catch (Stage2NarrationBudgetException budget) {
+                throw budget;
+            } catch (Exception ignored) {
+                // 保留旧阶段二的字符串错误及非 JSON 错误处理。
+            }
+            throw new RuntimeException(stage2FailureMessage(e), e);
         } catch (Exception e) {
             log.error("项目A API调用异常", e);
             throw new RuntimeException("项目A API调用异常: " + e.getMessage(), e);
         }
+    }
+
+    private String stage2FailureMessage(org.springframework.web.client.RestClientResponseException error) {
+        String detail = error.getResponseBodyAsString();
+        try {
+            var parsed = objectMapper.readTree(detail);
+            if (parsed != null && parsed.path("detail").isTextual()) detail = parsed.path("detail").asText();
+            else if (parsed != null && parsed.path("detail").path("message").isTextual()) {
+                detail = parsed.path("detail").path("message").asText();
+            }
+        } catch (Exception ignored) {
+            // 代理返回非 JSON 时仍可识别明确的认证错误。
+        }
+        String lower = detail.toLowerCase(java.util.Locale.ROOT);
+        if (error.getStatusCode().value() == 401 || lower.contains("authentication_error")
+                || lower.contains("authentication fails")
+                || lower.matches("(?s).*error code:\\s*401\\b.*")) {
+            return "阶段二文案模型认证失败（401）：请检查项目根目录 .env 的 LLM_API_KEY，并完整重启阶段二以加载最新配置；仅重启阶段三四不会更新阶段二密钥。";
+        }
+        return "阶段二接口调用失败（HTTP " + error.getStatusCode().value() + "）：" + detail;
     }
 
     /**

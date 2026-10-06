@@ -44,6 +44,7 @@ function sceneProgress(task: GenerateTask) {
   if (task.scenePhase === 'COMPLETE') return `${total} 个分镜 · 成片已完成`
   if (task.scenePhase === 'COMPOSE') return `${total} 个分镜 · 拼接与转场`
   if (task.scenePhase === 'MUSIC') return `${total} 个分镜 · 准备背景音乐`
+  if (task.scenePhase === 'TIMING') return `${total} 个分镜 · 配音时长协调`
   if (task.scenePhase === 'VALIDATE') return `${total} 个分镜 · 验证成片`
   return `共 ${total} 个分镜 · 等待处理`
 }

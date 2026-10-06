@@ -12,6 +12,7 @@ import {
   fetchProjects,
   generateAssets,
   generateStoryboardVideo,
+  updateProjectMusic,
   renderVideo as composeExistingAssets,
   regenerateStoryboard,
   createStoryboards,
@@ -49,12 +50,16 @@ function paramsFrom(project: any): GenerateParams {
     duration: durationSeconds(project.duration),
     voiceProvider: project.voiceProvider || 'edge',
     voiceLanguage: project.voiceLanguage || 'zh',
+    voiceName: project.voiceName || 'auto',
     videoProvider: project.videoProvider || 'local',
     aspectRatio: project.aspectRatio || '16:9',
     outputResolution: project.outputResolution || '720P',
     fitMode: project.fitMode || 'cover',
+    videoFps: project.videoFps ?? 24, videoSteps: project.videoSteps ?? 20, videoSeed: project.videoSeed ?? -1,
     musicProvider: project.musicProvider || 'none',
     musicPrompt: project.musicPrompt || '',
+    musicVolumePercent: project.musicVolumePercent ?? (project.musicProvider === 'funmusic' ? 50 : 18),
+    musicDuckingEnabled: project.musicDuckingEnabled ?? true,
     dialogue: project.customMaterials || '',
     customAssets: (project.selectedAssetIds || []).map(String)
   }
@@ -80,6 +85,7 @@ function shotFromRemote(remote: any, task: GenerateTask): StoryboardShot {
     music: remote.bgmStyle || '',
     emotion: remote.emotion || '温暖',
     duration: remote.duration || 5,
+    timingWarning: remote.timingWarning || '',
     sceneKey: sceneKeyFor(scene),
     imageUrl: remote.imagePath ? mediaUrl(remote.imageUrl || remote.libraryUrl || '') : '',
     videoUrl: mediaUrl(remote.videoUrl),
@@ -101,6 +107,11 @@ function taskFromProject(project: any): GenerateTask {
   const ready = Boolean(project.resultVideoReady)
   const stage: TaskStage = ready ? 'compose' : 'script'
   const task: GenerateTask = {
+    copywriting: project.description || '', contentArchiveId: project.contentArchiveId,
+    contentNeedsStoryboard: project.contentNeedsStoryboard,
+    originalRequirements: project.customMaterials || '',
+    contentPlan: project.contentPlan,
+    stage2ArchiveId: project.stage2ArchiveId,
     id: String(project.id),
     serialNo: project.serialNo,
     projectId: Number(project.id),
@@ -121,6 +132,7 @@ function taskFromProject(project: any): GenerateTask {
     shots: [],
     videoUrl: mediaUrl(project.resultVideoUrl, project.updatedAt),
     coverUrl: mediaUrl(project.coverUrl, project.updatedAt),
+    musicUrl: mediaUrl(project.musicUrl, project.updatedAt),
     videoReady: ready,
     renderOutdated: Boolean(project.renderOutdated),
     backendSynced: true,
@@ -143,7 +155,7 @@ function applyJobToTask(task: GenerateTask, job: MediaJob) {
     task.status = job.status === 'RUNNING' ? 'running' : 'pending'
     task.stage = job.jobType === 'WORKBENCH_VIDEO_RENDER'
       || ['RENDER', 'COMPOSE', 'VALIDATE'].includes(job.scenePhase || '') ? 'compose'
-      : job.scenePhase === 'VOICE' ? 'audio' : 'image'
+      : ['VOICE', 'TIMING', 'MUSIC'].includes(job.scenePhase || '') ? 'audio' : 'image'
     task.error = undefined
   } else if (job.status === 'COMPLETED') {
     task.status = 'completed'
@@ -155,7 +167,7 @@ function applyJobToTask(task: GenerateTask, job: MediaJob) {
   }
 }
 
-function taskFromDetail(detail: any): GenerateTask {
+export function taskFromDetail(detail: any): GenerateTask {
   const task = taskFromProject(detail)
   task.shots = (detail.storyboards ?? []).map((remote: any) => shotFromRemote(remote, task))
   task.ragSources = detail.ragSources || []
@@ -192,7 +204,12 @@ export const useTaskStore = defineStore('tasks', () => {
         const full = taskFromProject(project)
         const existing = findTask(full.id)
         if (!existing) return full
-        Object.assign(existing, { ...full, shots: existing.shots })
+        Object.assign(existing, { ...full, shots: existing.shots,
+          copywriting: project.description ?? existing.copywriting,
+          contentArchiveId: full.contentArchiveId ?? existing.contentArchiveId,
+          contentNeedsStoryboard: full.contentNeedsStoryboard ?? existing.contentNeedsStoryboard,
+          contentPlan: full.contentPlan ?? existing.contentPlan,
+          stage2ArchiveId: full.stage2ArchiveId ?? existing.stage2ArchiveId })
         return existing
       }), 'desc')
       backendReady.value = true
@@ -218,7 +235,12 @@ export const useTaskStore = defineStore('tasks', () => {
       full.shots = full.shots.length ? full.shots : (task.shots || [])
       const index = tasks.value.findIndex((item) => item.id === id)
       if (index < 0) return false
-      Object.assign(tasks.value[index], { ...full, params: task.params })
+      Object.assign(tasks.value[index], { ...full, params: { ...task.params,
+        videoFps: full.params.videoFps, videoSteps: full.params.videoSteps, videoSeed: full.params.videoSeed,
+        dialogue: full.params.dialogue,
+        musicProvider: full.params.musicProvider, musicPrompt: full.params.musicPrompt,
+        musicVolumePercent: full.params.musicVolumePercent,
+        musicDuckingEnabled: full.params.musicDuckingEnabled } })
       return true
     } catch {
       // 保留已有列表，不阻断演示
@@ -236,10 +258,12 @@ export const useTaskStore = defineStore('tasks', () => {
       duration: durationLabel(params.duration),
       voiceProvider: params.voiceProvider,
       voiceLanguage: params.voiceLanguage || 'zh',
+      voiceName: params.voiceName || 'auto',
       videoProvider: params.videoProvider,
       aspectRatio: params.aspectRatio || '16:9',
       outputResolution: params.outputResolution || '720P',
       fitMode: params.fitMode || 'cover',
+      videoFps: params.videoFps ?? 24, videoSteps: params.videoSteps ?? 20, videoSeed: params.videoSeed ?? -1,
       musicProvider: params.musicProvider,
       musicPrompt: params.musicPrompt || '',
       customMaterials: params.dialogue || '',
@@ -393,6 +417,40 @@ export const useTaskStore = defineStore('tasks', () => {
     }
   }
 
+  async function updateMusicForTask(id: string, choice: { musicProvider: string; musicPrompt?: string }) {
+    const task = findTask(id)
+    if (!task?.projectId || ['running', 'pending'].includes(task.status)) return false
+    const hadVideo = Boolean(task.videoReady)
+    task.status = 'running'
+    task.stage = 'audio'
+    task.stageLabel = '正在提交配乐更新任务'
+    task.progress = 0
+    task.error = undefined
+    try {
+      const job = await updateProjectMusic(task.projectId, choice)
+      applyJobToTask(task, job)
+      const ok = await pollJobAndUpdate(task, job.id, 'audio')
+      const message = findTask(id)?.error
+      await ensureDetail(id)
+      if (!ok) {
+        const current = findTask(id) || task
+        current.error = message || '配乐更新未完成'
+        if (hadVideo) {
+          current.status = 'completed'
+          current.stageLabel = '配乐更新未完成，旧成片仍可用'
+        }
+      }
+      return ok
+    } catch (error: any) {
+      await ensureDetail(id)
+      const current = findTask(id) || task
+      current.status = hadVideo ? 'completed' : 'failed'
+      current.stageLabel = hadVideo ? '配乐更新未完成，旧成片仍可用' : '配乐更新失败'
+      current.error = error?.response?.data?.message || error?.message || '配乐更新失败'
+      return false
+    }
+  }
+
   async function retryTask(id: string) {
     const task = findTask(id)
     if (!task) return
@@ -516,6 +574,7 @@ export const useTaskStore = defineStore('tasks', () => {
     renderVideoForTask,
     regenerateSceneVideo,
     composeVideoForTask,
+    updateMusicForTask,
     retryTask,
     removeTask,
     saveShots,

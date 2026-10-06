@@ -40,6 +40,7 @@ public class WorkbenchController {
     private final RealMediaGenerationService realMediaGenerationService;
     private final WorkbenchMediaOptionsService mediaOptionsService;
     private final WorkbenchMusicService musicService;
+    private final WorkbenchMusicUpdateService musicUpdateService;
     private final VideoService videoService;
     private final RagAssetLibraryService ragAssetLibraryService;
     private final AssetCatalogService assetCatalogService;
@@ -61,7 +62,8 @@ public class WorkbenchController {
             WorkbenchMediaOptionsService mediaOptionsService,
             WorkbenchMusicService musicService,
             AssetCatalogService assetCatalogService,
-            SafetyService safetyService) {
+            SafetyService safetyService,
+            WorkbenchMusicUpdateService musicUpdateService) {
         this.projectRepository = projectRepository;
         this.jobRepository = jobRepository;
         this.projectService = projectService;
@@ -75,6 +77,7 @@ public class WorkbenchController {
         this.musicService = musicService;
         this.assetCatalogService = assetCatalogService;
         this.safetyService = safetyService;
+        this.musicUpdateService = musicUpdateService;
     }
 
     @GetMapping("/media-options")
@@ -115,7 +118,9 @@ public class WorkbenchController {
         project.setDuration(com.example.travelvideo.service.VideoDurationSettings.normalize(request.getDuration()));
         project.setVoiceProvider(request.isScriptOnly() ? mediaOptionsService.scriptVoiceChoice(request.getVoiceProvider()) : mediaOptionsService.validateVoice(request.getVoiceProvider()));
         project.setVoiceLanguage(request.isScriptOnly() ? VoiceLanguage.normalize(request.getVoiceLanguage()) : mediaOptionsService.validateVoiceLanguage(project.getVoiceProvider(), request.getVoiceLanguage()));
+        project.setVoiceName(mediaOptionsService.validateVoiceName(project.getVoiceProvider(), project.getVoiceLanguage(), request.getVoiceName()));
         project.setVideoProvider(request.isScriptOnly() ? mediaOptionsService.scriptVideoChoice(request.getVideoProvider()) : mediaOptionsService.validateVideo(request.getVideoProvider()));
+        VideoGenerationSettings.of(request.getVideoFps(), request.getVideoSteps(), request.getVideoSeed()).apply(project);
         project.setMusicProvider(request.isScriptOnly() ? mediaOptionsService.scriptMusicChoice(request.getMusicProvider()) : mediaOptionsService.validateMusic(request.getMusicProvider()));
         project.setMusicPrompt(emptyToNull(request.getMusicPrompt()));
         project.setCustomMaterials(request.getCustomMaterials());
@@ -136,6 +141,59 @@ public class WorkbenchController {
     public Map<String, Object> projectDetail(@PathVariable Long projectId) {
         return projectService.projectDetail(projectId);
     }
+
+    @PutMapping("/projects/{projectId}/music-mix")
+    public Map<String, Object> updateMusicMix(@PathVariable Long projectId,
+                                             @RequestBody MusicMixRequest request) {
+        synchronized (generationSubmissionLock) {
+            projectService.requireIdleProject(projectId);
+            Project project = projectRepository.findById(projectId)
+                    .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
+            if (request.musicVolumePercent() == null || request.musicDuckingEnabled() == null) {
+                throw new IllegalArgumentException("请提供背景音乐音量和旁白压低设置");
+            }
+            MusicMixSettings previous = MusicMixSettings.fromProject(project);
+            MusicMixSettings next = new MusicMixSettings(project.getMusicProvider(),
+                    request.musicVolumePercent(), request.musicDuckingEnabled());
+            project.setMusicVolumePercent(next.volumePercent());
+            project.setMusicDuckingEnabled(next.duckingEnabled());
+            if (!previous.equals(next) && Boolean.TRUE.equals(project.getResultVideoReady())) {
+                project.setRenderOutdated(true);
+            }
+            projectRepository.saveAndFlush(project);
+            return projectService.projectDetail(projectId);
+        }
+    }
+
+    public record MusicMixRequest(Integer musicVolumePercent, Boolean musicDuckingEnabled) { }
+
+    @PutMapping("/projects/{projectId}/content")
+    public Map<String, Object> saveContent(@PathVariable Long projectId, @RequestBody ContentRequest request) {
+        synchronized (generationSubmissionLock) {
+            projectService.saveContent(projectId, request.title(), request.contentPlan(), request.copywriting(), request.originalRequirements());
+            return projectService.projectDetail(projectId);
+        }
+    }
+    public record ContentRequest(String title, Map<String, Object> contentPlan, String copywriting, String originalRequirements) { }
+
+    @PostMapping("/projects/{projectId}/content/copywriting")
+    public Map<String, Object> generateCopywriting(@PathVariable Long projectId) {
+        projectService.generateCopywriting(projectId);
+        return projectService.projectDetail(projectId);
+    }
+    @PostMapping("/projects/{projectId}/content/storyboard")
+    public Map<String, Object> generateFromSavedContent(@PathVariable Long projectId) {
+        projectService.regenerateStoryboard(projectId, true);
+        return projectService.projectDetail(projectId);
+    }
+    @PutMapping("/projects/{projectId}/video-settings")
+    public Map<String, Object> saveVideoSettings(@PathVariable Long projectId, @RequestBody VideoSettingsRequest request) {
+        synchronized (generationSubmissionLock) {
+            projectService.saveVideoSettings(projectId, VideoGenerationSettings.of(request.videoFps(), request.videoSteps(), request.videoSeed()));
+            return projectService.projectDetail(projectId);
+        }
+    }
+    public record VideoSettingsRequest(Integer videoFps, Integer videoSteps, Long videoSeed) { }
 
     @DeleteMapping("/projects/{projectId}")
     public Map<String, String> deleteProject(@PathVariable Long projectId) {
@@ -262,6 +320,34 @@ public class WorkbenchController {
             videoService.render(projectId, job.getId());
             return job;
         }
+    }
+
+    @PostMapping("/projects/{projectId}/music")
+    public Job updateMusic(@PathVariable Long projectId, @RequestBody MusicUpdateRequest request) {
+        synchronized (generationSubmissionLock) {
+            projectService.requireIdleProject(projectId);
+            projectService.requireSafeProject(projectId);
+            Project project = projectRepository.findById(projectId)
+                    .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
+            String provider = mediaOptionsService.validateMusic(request.getMusicProvider());
+            String prompt = request.getMusicPrompt() == null ? "" : request.getMusicPrompt().trim();
+            if (prompt.length() > 300) throw new IllegalArgumentException("背景音乐描述不能超过 300 个字符");
+            safetyService.requireSafe("背景音乐描述", prompt, false);
+            projectService.requireExistingMedia(projectId,
+                    mediaOptionsService.isGeneratedVideo(project.getVideoProvider()));
+            Job job = newJob(projectId, "WORKBENCH_MUSIC_UPDATE");
+            job.setScenePhase("MUSIC");
+            job.setMessage("等待更新背景音乐并合成成片");
+            jobRepository.saveAndFlush(job);
+            musicUpdateService.update(projectId, job.getId(), provider, prompt);
+            return job;
+        }
+    }
+
+    @Data
+    public static class MusicUpdateRequest {
+        private String musicProvider;
+        private String musicPrompt;
     }
 
     @GetMapping("/jobs/{jobId}")
@@ -420,10 +506,14 @@ public class WorkbenchController {
         private String duration;
         private String voiceProvider;
         private String voiceLanguage;
+        private String voiceName;
         private String videoProvider;
         private String aspectRatio;
         private String outputResolution;
         private String fitMode;
+        private Integer videoFps;
+        private Integer videoSteps;
+        private Long videoSeed;
         private String musicProvider;
         private String musicPrompt;
         private String customMaterials;

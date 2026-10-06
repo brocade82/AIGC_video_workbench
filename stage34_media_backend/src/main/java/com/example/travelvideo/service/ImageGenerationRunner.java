@@ -23,12 +23,14 @@ public class ImageGenerationRunner {
     private final Path data;
     private final TransactionTemplate transactions;
     private final Set<Long> active = ConcurrentHashMap.newKeySet();
+    private final ImageGenerationInputService inputImages;
     public ImageGenerationRunner(ImageGenerationJobRepository jobs, ImageGenerationItemRepository items,
                                   AssetRepository assets, List<WorkbenchImageProvider> providers,
                                   AssetVectorService vectors, @Value("${file.storage.base-dir:./data}") String dataDir,
                                   PlatformTransactionManager transactionManager) {
         this.jobs = jobs; this.items = items; this.assets = assets; this.providers = providers; this.vectors = vectors;
         data = Path.of(dataDir).toAbsolutePath().normalize();
+        inputImages = new ImageGenerationInputService(dataDir);
         transactions = new TransactionTemplate(transactionManager);
     }
     @Async public void run(Long id) {
@@ -49,8 +51,16 @@ public class ImageGenerationRunner {
                 item.setStatus("RUNNING"); item.setErrorMessage(null); items.save(item);
                 try {
                     Path output = data.resolve("assets/ai/generated/job_" + id + "/image_" + item.getImageNo() + ".png");
+                    var references = job.getReferenceImageIds() == null || job.getReferenceImageIds().isBlank() ? List.<Path>of()
+                            : Arrays.stream(job.getReferenceImageIds().split(",")).map(inputImages::resolve).toList();
+                    var settings = new WorkbenchImageProvider.Settings(job.getSteps() == null ? 30 : job.getSteps(),
+                            job.getCfg() == null ? 1 : job.getCfg(), job.getDenoise() == null ? 1 : job.getDenoise(),
+                            Objects.requireNonNullElse(job.getSampler(), "euler"), Objects.requireNonNullElse(job.getScheduler(), "simple"),
+                            Objects.requireNonNullElse(job.getFitMode(), "填充"), Objects.requireNonNullElse(job.getRefImageSize(), "自动"),
+                            job.getOptimizePrompt() == null || job.getOptimizePrompt(), Objects.requireNonNullElse(job.getOptimizerLanguage(), "自动"));
                     provider.generate(new WorkbenchImageProvider.Request(job.getPrompt(), job.getNegativePrompt(),
-                            job.getWidth(), job.getHeight(), item.getSeed()), output, item.getRemotePromptId(), remoteId -> {
+                            job.getWidth(), job.getHeight(), item.getSeed(), Objects.requireNonNullElse(job.getMode(), "text-to-image"), references,
+                            job.getMaskImageId() == null ? null : inputImages.resolve(job.getMaskImageId()), settings), output, item.getRemotePromptId(), remoteId -> {
                         item.setRemotePromptId(remoteId); items.save(item);
                     });
                     var image = javax.imageio.ImageIO.read(output.toFile());

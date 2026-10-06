@@ -1,6 +1,8 @@
 package com.example.travelvideo.provider;
 
 import com.example.travelvideo.config.ComfyUiConfigProperties;
+import com.example.travelvideo.service.VideoOutputSettings;
+import com.example.travelvideo.service.VideoGenerationSettings;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -21,6 +23,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.Map;
 
 /** Runs the bundled MiniMax H3 first-frame workflow on the self-hosted cloud ComfyUI server. */
 @Component
@@ -28,7 +31,8 @@ public class ComfyUiImageToVideoProvider {
     private static final long MAX_IMAGE_BYTES = 30L * 1024 * 1024;
 
     private record Target(String baseUrl, String apiKey, String workflow,
-                          int width, int height, String configName, boolean newInstance) {}
+                          int width, int height, int outputWidth, int outputHeight,
+                          String configName, boolean newInstance) {}
 
     private final ComfyUiConfigProperties config;
     private final ResourceLoader resourceLoader;
@@ -83,7 +87,45 @@ public class ComfyUiImageToVideoProvider {
     private Target targetFor(String aspectRatio, boolean newInstance) {
         Target base = newInstance ? newTarget() : oldTarget();
         Dimensions size = dimensionsFor(aspectRatio, newInstance);
-        return new Target(base.baseUrl(), base.apiKey(), base.workflow(), size.width(), size.height(), base.configName(), newInstance);
+        return new Target(base.baseUrl(), base.apiKey(), base.workflow(), size.width(), size.height(),
+                size.width(), size.height(), base.configName(), newInstance);
+    }
+
+    /** 项目规格优先于旧的固定尺寸；H3 潜空间需要按 32 像素对齐。 */
+    public Dimensions dimensionsFor(VideoOutputSettings output, boolean newInstance) {
+        return new Dimensions(alignTo32(output.width()), alignTo32(output.height()));
+    }
+
+    private int alignTo32(int value) {
+        return (value + 31) / 32 * 32;
+    }
+
+    private Target targetFor(VideoOutputSettings output, boolean newInstance) {
+        Target base = newInstance ? newTarget() : oldTarget();
+        Dimensions size = dimensionsFor(output, newInstance);
+        return new Target(base.baseUrl(), base.apiKey(), base.workflow(), size.width(), size.height(),
+                output.width(), output.height(), base.configName(), newInstance);
+    }
+
+    public String generate(Path image, String prompt, Integer duration, Path output,
+                           VideoOutputSettings settings) throws Exception {
+        return generate(image, prompt, duration, output, targetFor(settings, false));
+    }
+
+    public String generateNew(Path image, String prompt, Integer duration, Path output,
+                              VideoOutputSettings settings) throws Exception {
+        return generate(image, prompt, duration, output, targetFor(settings, true));
+    }
+
+    public String generateConfigured(Path image, String prompt, Integer duration, Path output,
+                                     VideoOutputSettings settings, boolean newInstance,
+                                     VideoGenerationSettings technical) throws Exception {
+        return generate(image, prompt, duration, output, targetFor(settings, newInstance), technical);
+    }
+
+    ObjectNode buildWorkflowForOutput(String image, String prompt, Integer duration,
+                                      VideoOutputSettings output, boolean newInstance) throws IOException {
+        return buildWorkflow(image, prompt, duration, targetFor(output, newInstance));
     }
 
     public String generate(Path imagePath, String prompt, Integer duration, Path output, String aspectRatio) throws Exception {
@@ -100,6 +142,11 @@ public class ComfyUiImageToVideoProvider {
 
     private String generate(Path imagePath, String prompt, Integer requestedDuration,
                             Path outputPath, Target target) throws Exception {
+        return generate(imagePath, prompt, requestedDuration, outputPath, target, VideoGenerationSettings.defaults());
+    }
+
+    private String generate(Path imagePath, String prompt, Integer requestedDuration,
+                            Path outputPath, Target target, VideoGenerationSettings technical) throws Exception {
         String baseUrl = endpoint(target);
         Path image = imagePath.toAbsolutePath().normalize();
         if (!Files.isRegularFile(image) || Files.size(image) < 1024 || Files.size(image) > MAX_IMAGE_BYTES) {
@@ -107,17 +154,24 @@ public class ComfyUiImageToVideoProvider {
         }
 
         String uploadedName = uploadImage(baseUrl, image, target);
-        ObjectNode workflow = buildWorkflow(uploadedName, prompt, requestedDuration, target);
+        ObjectNode workflow = buildWorkflow(uploadedName, prompt, requestedDuration, target, technical);
 
         ObjectNode requestBody = mapper.createObjectNode();
         requestBody.set("prompt", workflow);
         requestBody.put("client_id", UUID.randomUUID().toString());
+        com.example.travelvideo.service.GenerationInputRecorder.submitted(Map.of(
+                "prompt", workflow.path("104").path("inputs").path("prompt").asText(),
+                "width", target.width(), "height", target.height(),
+                "outputWidth", target.outputWidth(), "outputHeight", target.outputHeight(),
+                "referenceImage", uploadedName, "workflow", requestBody,
+                "fps", technical.fps(), "steps", technical.steps(), "seed", workflow.path("15").path("inputs").path("noise_seed").asLong()));
         HttpRequest request = request(baseUrl + "/prompt", target)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(requestBody), StandardCharsets.UTF_8))
                 .build();
         String promptId = sendJson(request).path("prompt_id").asText("");
         if (promptId.isBlank()) throw new IOException("ComfyUI 未返回 prompt_id；请检查工作流和模型文件");
+        com.example.travelvideo.service.GenerationInputRecorder.remoteTask(promptId);
 
         JsonNode result = awaitResult(baseUrl, promptId, target);
         JsonNode videos = result.path("outputs").path("92").path("images");
@@ -143,6 +197,16 @@ public class ComfyUiImageToVideoProvider {
 
     private ObjectNode buildWorkflow(String uploadedName, String prompt, Integer requestedDuration,
                                      Target target) throws IOException {
+        return buildWorkflow(uploadedName, prompt, requestedDuration, target, VideoGenerationSettings.defaults());
+    }
+
+    ObjectNode buildConfiguredWorkflow(String image, String prompt, Integer duration, VideoOutputSettings output,
+                                      boolean newInstance, VideoGenerationSettings technical) throws IOException {
+        return buildWorkflow(image, prompt, duration, targetFor(output, newInstance), technical);
+    }
+
+    private ObjectNode buildWorkflow(String uploadedName, String prompt, Integer requestedDuration,
+                                     Target target, VideoGenerationSettings technical) throws IOException {
         if (target.width() < 32 || target.height() < 32
                 || target.width() % 32 != 0 || target.height() % 32 != 0) {
             throw new IllegalArgumentException("ComfyUI 视频宽高必须为正的 32 的倍数");
@@ -174,21 +238,47 @@ public class ComfyUiImageToVideoProvider {
         videoInputs.put("width", target.width());
         videoInputs.put("height", target.height());
         int seconds = requestedDuration == null ? 5 : Math.max(5, Math.min(15, requestedDuration));
-        int frames = seconds * 24;
+        int frames = seconds * technical.fps();
         videoInputs.put("length", frames + (5 - frames % 17 + 17) % 17);
-        inputs(workflow, "15").put("noise_seed", UUID.randomUUID().getMostSignificantBits() & Long.MAX_VALUE);
+        inputs(workflow, "91").put("fps", technical.fps());
+        inputs(workflow, "9").put("steps", technical.steps());
+        inputs(workflow, "15").put("noise_seed", technical.seed() == -1
+                ? UUID.randomUUID().getMostSignificantBits() & VideoGenerationSettings.MAX_SAFE_SEED : technical.seed());
         inputs(workflow, "92").put("filename_prefix", "video/travel_workbench_" + UUID.randomUUID());
+        cropAlignedEdges(workflow, target);
         return workflow;
+    }
+
+    /** 只裁去模型对齐增加的边缘，在云端保存精确尺寸，不缩放生成画面。 */
+    private void cropAlignedEdges(ObjectNode workflow, Target target) throws IOException {
+        if (target.width() == target.outputWidth() && target.height() == target.outputHeight()) return;
+        String cropId = "workbench_output_crop";
+        if (!"CreateVideo".equals(workflow.path("91").path("class_type").asText()) || workflow.has(cropId)) {
+            throw new IOException("标准分辨率工作流需要节点 91 为 CreateVideo，且不能占用 " + cropId);
+        }
+        ObjectNode video = inputs(workflow, "91");
+        JsonNode source = video.get("images");
+        if (source == null || !source.isArray()) throw new IOException("CreateVideo 缺少 images 连接，无法对齐输出尺寸");
+        ObjectNode crop = mapper.createObjectNode();
+        crop.put("class_type", "ImageCrop");
+        ObjectNode cropInputs = crop.putObject("inputs");
+        cropInputs.set("image", source.deepCopy());
+        cropInputs.put("width", target.outputWidth());
+        cropInputs.put("height", target.outputHeight());
+        cropInputs.put("x", (target.width() - target.outputWidth()) / 2);
+        cropInputs.put("y", (target.height() - target.outputHeight()) / 2);
+        workflow.set(cropId, crop);
+        video.putArray("images").add(cropId).add(0);
     }
 
     private Target oldTarget() {
         return new Target(config.getCloudBaseUrl(), config.getCloudApiKey(), config.getWorkflow(),
-                config.getWidth(), config.getHeight(), "COMFYUI_CLOUD_BASE_URL", false);
+                config.getWidth(), config.getHeight(), config.getWidth(), config.getHeight(), "COMFYUI_CLOUD_BASE_URL", false);
     }
 
     private Target newTarget() {
         return new Target(config.getNewCloudBaseUrl(), config.getNewCloudApiKey(), config.getNewWorkflow(),
-                config.getNewWidth(), config.getNewHeight(), "COMFYUI_NEW_CLOUD_BASE_URL", true);
+                config.getNewWidth(), config.getNewHeight(), config.getNewWidth(), config.getNewHeight(), "COMFYUI_NEW_CLOUD_BASE_URL", true);
     }
 
     private String endpoint(Target target) {

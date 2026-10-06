@@ -79,7 +79,7 @@ class MediaJobProgressTest {
             saved.add(new Progress(value.getCurrentScene(), value.getTotalScenes(), value.getScenePhase(), value.getProgress()));
             return value;
         });
-        when(comfy.dimensionsFor("16:9", true)).thenReturn(new ComfyUiImageToVideoProvider.Dimensions(128, 64));
+        when(comfy.dimensionsFor(any(VideoOutputSettings.class), eq(true))).thenReturn(new ComfyUiImageToVideoProvider.Dimensions(128, 64));
         when(voice.label(project)).thenReturn("模拟配音");
         when(voice.generatedPath(eq(project), any(Path.class), anyInt()))
                 .thenAnswer(call -> root.resolve("voice_" + call.getArgument(2) + ".wav"));
@@ -92,7 +92,7 @@ class MediaJobProgressTest {
                     return call.getArgument(3);
                 });
         if (!reuse) {
-            when(comfy.generateNew(any(Path.class), anyString(), anyInt(), any(Path.class), eq("16:9")))
+            when(comfy.generateNew(any(Path.class), anyString(), anyInt(), any(Path.class), any(VideoOutputSettings.class)))
                     .thenAnswer(call -> {
                         Progress progress = saved.get(saved.size() - 1);
                         assertEquals("VIDEO", progress.phase()); assertEquals(2, progress.total());
@@ -102,12 +102,24 @@ class MediaJobProgressTest {
                         return output.toString();
                     });
         }
+        var locator = mock(FfmpegLocatorService.class);
+        var probe = mock(FfmpegMediaProbeService.class);
+        when(locator.findFfmpeg()).thenReturn("ffmpeg");
+        when(probe.probe(eq("ffmpeg"), any(Path.class)))
+                .thenReturn(new FfmpegMediaProbeService.MediaInfo(5, true, true, 1280, 720));
         var service = new RealMediaGenerationService(miniMax, comfy, voice,
                 mock(RagAssetLibraryService.class), mock(AssetCatalogService.class), validation,
-                video, jobs, projects, shots, music);
+                video, jobs, projects, shots, music, locator, probe, mock(NarrationPreflightService.class));
         service.generateFullMedia(project.getId(), 1L, WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW);
 
         verifyNoInteractions(miniMax);
+        int lastVoice = -1, firstVideo = saved.size();
+        for (int n = 0; n < saved.size(); n++) {
+            if ("VOICE".equals(saved.get(n).phase())) lastVoice = n;
+            if ("VIDEO".equals(saved.get(n).phase())) firstVideo = Math.min(firstVideo, n);
+        }
+        assertTrue(lastVoice < firstVideo, "先准备完整配音并检查总长，再调用视频平台");
+        assertTrue(saved.stream().anyMatch(value -> "TIMING".equals(value.phase())));
         for (int n = 1; n < saved.size(); n++)
             assertTrue(saved.get(n).percent() >= saved.get(n - 1).percent(), "Percent cannot go backwards");
         if (failSecond) {
@@ -120,6 +132,6 @@ class MediaJobProgressTest {
             assertNull(job.getCurrentScene()); assertEquals(2, job.getTotalScenes());
             verify(video).render(project.getId(), 1L);
         }
-        if (reuse) verify(comfy, never()).generateNew(any(), anyString(), anyInt(), any(), anyString());
+        if (reuse) verify(comfy, never()).generateNew(any(), anyString(), anyInt(), any(), any(VideoOutputSettings.class));
     }
 }

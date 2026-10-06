@@ -42,12 +42,18 @@ public final class LocalHttpFixture {
                 }
             }
             String[] lines = headers.split("\r\n"); int size = 0;
+            Map<String, String> requestHeaders = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            for (int i = 1; i < lines.length; i++) {
+                int separator = lines[i].indexOf(':');
+                if (separator > 0) requestHeaders.put(lines[i].substring(0, separator).trim(),
+                        lines[i].substring(separator + 1).trim());
+            }
             for (String line : lines) if (line.toLowerCase(Locale.ROOT).startsWith("content-length:")) size = Integer.parseInt(line.substring(15).trim());
             if (size > 2 * 1024 * 1024) throw new IOException("Request too large");
             String uri = lines[0].split(" ")[1];
             var handler = handlers.entrySet().stream().filter(entry -> uri.startsWith(entry.getKey()))
                     .max(Comparator.comparingInt(entry -> entry.getKey().length())).orElseThrow().getValue();
-            handler.handle(new Exchange(client, input.readNBytes(size)));
+            handler.handle(new Exchange(client, input.readNBytes(size), requestHeaders));
         } catch (Exception ignored) { /* 客户端测试会报告连接或响应异常。 */ }
     }
     public void stop(int ignoredDelay) {
@@ -57,7 +63,11 @@ public final class LocalHttpFixture {
     public static final class Exchange {
         private final Socket client;
         private final byte[] body;
-        Exchange(Socket client, byte[] body) { this.client = client; this.body = body; }
+        private final Map<String, String> requestHeaders;
+        Exchange(Socket client, byte[] body, Map<String, String> requestHeaders) {
+            this.client = client; this.body = body; this.requestHeaders = requestHeaders;
+        }
+        public String getRequestHeader(String name) { return requestHeaders.get(name); }
         public InputStream getRequestBody() { return new ByteArrayInputStream(body); }
         public void sendResponseHeaders(int status, long size) throws IOException {
             client.getOutputStream().write(("HTTP/1.1 " + status + " OK\r\nContent-Length: " + size + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));

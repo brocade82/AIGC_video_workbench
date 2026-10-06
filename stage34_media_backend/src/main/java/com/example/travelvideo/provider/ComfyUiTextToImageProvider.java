@@ -19,9 +19,9 @@ import java.util.function.Consumer;
 /** 独立文生图工作流；不会使用现有图生视频工作流或默认调用其他平台。 */
 @Component
 public class ComfyUiTextToImageProvider implements WorkbenchImageProvider {
-    private final ImageModuleProperties config;
-    private final ResourceLoader resources;
-    private final ObjectMapper json = new ObjectMapper();
+    protected final ImageModuleProperties config;
+    protected final ResourceLoader resources;
+    protected final ObjectMapper json = new ObjectMapper();
     public ComfyUiTextToImageProvider(ImageModuleProperties config, ResourceLoader resources) {
         this.config = config; this.resources = resources;
     }
@@ -54,7 +54,7 @@ public class ComfyUiTextToImageProvider implements WorkbenchImageProvider {
             JsonNode result = get(base + "/history/" + encode(promptId)).path(promptId);
             if ("error".equals(result.path("status").path("status_str").asText()))
                 throw new java.io.IOException("云端文生图工作流执行失败，请检查模型或节点");
-            JsonNode images = result.path("outputs").path(config.getOutputNode()).path("images");
+            JsonNode images = result.path("outputs").path(outputNode()).path("images");
             if (images.isArray() && !images.isEmpty()) {
                 if (images.size() != 1) throw new java.io.IOException("单次工作流必须保存一张图片，请将 batch_size 设为 1");
                 image = images.get(0); break;
@@ -90,7 +90,8 @@ public class ComfyUiTextToImageProvider implements WorkbenchImageProvider {
             } finally { reader.dispose(); }
         }
     }
-    ObjectNode workflow(Request input) throws Exception {
+    protected String outputNode() { return config.getOutputNode(); }
+    protected ObjectNode workflow(Request input) throws Exception {
         String resource = config.getWorkflow();
         if (!resource.startsWith("file:") && !resource.startsWith("classpath:"))
             resource = Path.of(resource).toAbsolutePath().toUri().toString();

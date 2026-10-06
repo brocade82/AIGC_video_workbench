@@ -16,12 +16,15 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
-/** 生成并缓存项目级背景音乐；无平台适配器时仅支持“无背景音乐”。 */
+/** 生成并缓存项目级背景音乐，复用音轨供试听和成片合成。 */
 @Service
 public class WorkbenchMusicService {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private GenerationArchiveService generationArchive;
     private final WorkbenchMediaOptionsService options;
     private final ProjectRepository projectRepository;
     private final StoryboardRepository storyboardRepository;
@@ -38,6 +41,51 @@ public class WorkbenchMusicService {
     }
 
     public void prepare(Project project, List<Storyboard> shots, Path projectDir) throws Exception {
+        prepare(project, shots, projectDir, null);
+    }
+
+    public void prepare(Project project, List<Storyboard> shots, Path projectDir, Long jobId) throws Exception {
+        prepare(project, shots, projectDir, "background_music.wav", jobId);
+    }
+
+    /** 只在新音轨生成成功后保存新选择；失败时恢复原选择和音轨。 */
+    public void replace(Project project, List<Storyboard> shots, Path projectDir,
+                        String provider, String musicPrompt) throws Exception {
+        replace(project, shots, projectDir, provider, musicPrompt, null);
+    }
+
+    public void replace(Project project, List<Storyboard> shots, Path projectDir,
+                        String provider, String musicPrompt, Long jobId) throws Exception {
+        String previousProvider = project.getMusicProvider();
+        String previousPrompt = project.getMusicPrompt();
+        String previousPath = project.getMusicPath();
+        String previousFingerprint = project.getMusicFingerprint();
+        Boolean previousOutdated = project.getRenderOutdated();
+        List<String> previousShotPaths = shots.stream().map(Storyboard::getMusicPath).toList();
+        String filename = "background_music_" + UUID.randomUUID() + ".wav";
+        project.setMusicProvider(provider);
+        project.setMusicPrompt(musicPrompt);
+        if (Boolean.TRUE.equals(project.getResultVideoReady())) project.setRenderOutdated(true);
+        try {
+            prepare(project, shots, projectDir, filename, jobId);
+            projectRepository.save(project);
+        } catch (Exception failure) {
+            project.setMusicProvider(previousProvider);
+            project.setMusicPrompt(previousPrompt);
+            project.setMusicPath(previousPath);
+            project.setMusicFingerprint(previousFingerprint);
+            project.setRenderOutdated(previousOutdated);
+            for (int i = 0; i < shots.size(); i++) shots.get(i).setMusicPath(previousShotPaths.get(i));
+            try {
+                projectRepository.save(project);
+                storyboardRepository.saveAll(shots);
+                Files.deleteIfExists(projectDir.resolve(filename));
+            } catch (Exception restorationError) { failure.addSuppressed(restorationError); }
+            throw failure;
+        }
+    }
+
+    private void prepare(Project project, List<Storyboard> shots, Path projectDir, String filename, Long jobId) throws Exception {
         String selected = options.musicForProject(project);
         if (WorkbenchMediaOptionsService.NO_MUSIC.equals(selected)) {
             project.setMusicPath(null);
@@ -48,16 +96,23 @@ public class WorkbenchMusicService {
             return;
         }
 
+        Map<String, Object> basis = new java.util.LinkedHashMap<>();
+        basis.put("originalPrompt", project.getMusicPrompt());
+        basis.put("preparedPrompt", prompt(project, shots));
+        basis.put("targetDurationSeconds", duration(project, shots));
+        try (var trace = GenerationInputRecorder.open(generationArchive, project.getId(), null, null,
+                jobId, "MUSIC", selected, basis)) {
         String fingerprint = fingerprint(selected, prompt(project, shots), duration(project, shots));
         if (Objects.equals(fingerprint, project.getMusicFingerprint())
                 && validMusic(project.getMusicPath())) {
             attach(shots, project.getMusicPath());
+            trace.reused(project.getMusicPath());
             return;
         }
 
         WorkbenchMusicProvider provider = options.musicProvider(selected);
         Files.createDirectories(projectDir);
-        Path destination = projectDir.resolve("background_music.wav").toAbsolutePath().normalize();
+        Path destination = projectDir.resolve(filename).toAbsolutePath().normalize();
         Path staging = projectDir.resolve("background_music_" + UUID.randomUUID() + ".wav")
                 .toAbsolutePath().normalize();
         try {
@@ -73,6 +128,8 @@ public class WorkbenchMusicService {
         if (Boolean.TRUE.equals(project.getResultVideoReady())) project.setRenderOutdated(true);
         projectRepository.save(project);
         attach(shots, destination.toString());
+        trace.complete(destination.toString());
+        }
     }
 
     /** “仅重新合成”不得触发平台调用，也不得把过期音轨当成当前素材。 */

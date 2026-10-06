@@ -15,6 +15,63 @@ class SubtitleTimelineServiceTest {
     private final SubtitleTimelineService service = new SubtitleTimelineService();
 
     @Test
+    void englishSegmentsPreserveWholeWordsSpacesAndPunctuationWithoutTinyTail() {
+        String english = "Climbers' fingertips grip the rock face, while hikers explore sun-lit caves "
+                + "and a camera glides over the wide-open coastline beside the East China Sea.";
+        var cues = service.planCues(english, 8.5);
+        assertEquals(3, cues.size());
+        assertEquals(english, String.join(" ", cues.stream().map(SubtitleTimelineService.SubtitleCue::text).toList()));
+        for (var cue : cues) {
+            assertTrue(cue.text().length() <= 64);
+            assertTrue(cue.text().split("\\s+").length >= 4);
+            assertFalse(cue.text().contains("\\N"));
+        }
+        assertEquals(8.5, cues.get(cues.size() - 1).endSeconds(), 0.0001);
+    }
+
+    @Test
+    void englishLineDoesNotLeaveAnArticleAtTheEnd() throws Exception {
+        Path file = service.writeAss(Path.of("target/subtitle-test/word-boundaries.ass"), "攀岩者扣住岩壁。",
+                "Climbers' fingertips grip the rock face, while hikers explore sun-lit caves "
+                        + "and a camera glides over the wide-open coastline beside the East China Sea.",
+                7.25, new VideoOutputSettings("9:16", "2K", "cover"));
+        var rows = Files.readString(file).lines().filter(line -> line.startsWith("Dialogue:") && line.contains(",BilingualEn,")).toList();
+        assertTrue(rows.stream().noneMatch(line -> line.matches(".* (?i:the|a|an|of|to|and|over)$")));
+    }
+
+    @Test
+    void bilingualEnglishUsesReadableConsistentSizeOnEveryOutputCanvas() throws Exception {
+        String english = "Climbers' fingertips grip the rock face, while hikers explore sun-lit caves "
+                + "and a camera glides over the wide-open coastline beside the East China Sea.";
+        for (String ratio : new String[]{"16:9", "9:16", "1:1"}) {
+            var settings = new VideoOutputSettings(ratio, "2K", "cover");
+            Path file = service.writeAss(Path.of("target/subtitle-test/english-" + ratio.replace(':', '-') + ".ass"),
+                    "攀岩者指尖扣住岩壁，徒步者穿越幽洞，航拍掠过山海相连的辽阔视野。", english, 7.25, settings);
+            String ass = Files.readString(file);
+            var englishRows = ass.lines().filter(line -> line.startsWith("Dialogue:") && line.contains(",BilingualEn,")).toList();
+            assertFalse(englishRows.isEmpty());
+            assertTrue(englishRows.stream().allMatch(line -> line.contains("{\\fs48}")), "English font should stay consistent and readable");
+            assertTrue(ass.contains("PlayResX: " + settings.width()));
+            assertTrue(ass.contains("PlayResY: " + settings.height()));
+            assertFalse(ass.contains("\\N"));
+            String reconstructed = String.join(" ", englishRows.stream().map(line -> line.substring(line.indexOf("{\\fs48}") + 7)).toList());
+            assertEquals(english, reconstructed);
+        }
+    }
+
+    @Test
+    void englishOnlyAndReversedBilingualInputUseTheirOwnCorrectStyles() throws Exception {
+        Path single = service.writeAss(Path.of("target/subtitle-test/english-only.ass"), "Welcome to Zhejiang", 3);
+        String ass = Files.readString(single);
+        assertTrue(ass.contains("Style: English,Arial,28"));
+        assertTrue(ass.contains(",English,,0,0,0,,{\\fs28}Welcome to Zhejiang"));
+        assertFalse(ass.contains("Style: BilingualZh"));
+        var cues = service.planBilingualCues("Welcome to Zhejiang", "欢迎来到浙江", 3);
+        assertEquals("欢迎来到浙江", cues.get(0).text());
+        assertEquals("Welcome to Zhejiang", cues.get(0).secondaryText());
+    }
+
+    @Test
     void keepsLongChineseSubtitleOnOnePhysicalLine() {
         String text = "白天看山势壮阔，夜里看剪影变幻，出片率100%。"
                 + "雁荡山，够奇、够险、够秀，够你刷屏。";

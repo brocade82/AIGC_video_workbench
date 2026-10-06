@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
@@ -63,7 +64,7 @@ class WorkbenchProjectServiceTest {
         // 未设置阶段二响应的模拟客户端会报错，但应已调用生成接口。
         assertThrows(RuntimeException.class, () -> projectService().regenerateStoryboard(7L));
         verify(wenlvAIProvider).generateFullStoryboard(
-                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), eq("zh"));
     }
 
     @Test
@@ -133,7 +134,7 @@ class WorkbenchProjectServiceTest {
         when(storyboardRepository.findByProjectIdOrderBySceneNo(7L)).thenReturn(List.of());
         when(storyboardRepository.saveAll(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
         when(wenlvAIProvider.generateFullStoryboard(
-                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), eq(voiceLanguage)))
                 .thenReturn(response);
 
         service.regenerateStoryboard(7L);

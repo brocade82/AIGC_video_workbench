@@ -45,6 +45,10 @@ const activeMenu = computed(() => {
           <el-icon><MagicStick /></el-icon>
           <template #title>文旅资料</template>
         </el-menu-item>
+        <el-menu-item index="/content">
+          <el-icon><MagicStick /></el-icon>
+          <template #title>内容策划与文案</template>
+        </el-menu-item>
         <el-menu-item index="/storyboard">
           <el-icon><Film /></el-icon>
           <template #title>分镜工作台</template>
@@ -55,7 +59,7 @@ const activeMenu = computed(() => {
         </el-menu-item>
         <el-menu-item index="/images">
           <el-icon><Picture /></el-icon>
-          <template #title>AI 文生图</template>
+          <template #title>AI 图片生成</template>
         </el-menu-item>
         <el-menu-item index="/videos">
           <el-icon><VideoCamera /></el-icon>

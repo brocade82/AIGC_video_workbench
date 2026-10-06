@@ -16,6 +16,7 @@ stage2_text_engine/zj_wenlv_rag/chroma_db/
 # Tool binary (kept local when intentionally copied)
 tools/
 *.log
+logs/stage2-runtime/
 .idea/
 .vscode/
 

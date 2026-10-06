@@ -73,6 +73,14 @@ public class Storyboard {
      */
     private Integer duration;
 
+    /** 上次成功成片的实际时长；duration/startTime/endTime 仍为原分镜计划。 */
+    private Double voiceDurationSeconds;
+    private Double voiceSpeechEndSeconds;
+    private Double renderedDurationSeconds;
+    private String timingAdjustment;
+    @Column(columnDefinition = "TEXT")
+    private String timingWarning;
+
     /**
      * 生成的图片路径
      */
@@ -237,6 +245,17 @@ public class Storyboard {
     public void setDuration(Integer duration) {
         this.duration = duration;
     }
+
+    public Double getVoiceDurationSeconds() { return voiceDurationSeconds; }
+    public void setVoiceDurationSeconds(Double value) { voiceDurationSeconds = value; }
+    public Double getVoiceSpeechEndSeconds() { return voiceSpeechEndSeconds; }
+    public void setVoiceSpeechEndSeconds(Double value) { voiceSpeechEndSeconds = value; }
+    public Double getRenderedDurationSeconds() { return renderedDurationSeconds; }
+    public void setRenderedDurationSeconds(Double value) { renderedDurationSeconds = value; }
+    public String getTimingAdjustment() { return timingAdjustment; }
+    public void setTimingAdjustment(String value) { timingAdjustment = value; }
+    public String getTimingWarning() { return timingWarning; }
+    public void setTimingWarning(String value) { timingWarning = value; }
 
 
     public String getImagePath() {

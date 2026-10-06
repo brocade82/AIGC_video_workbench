@@ -35,5 +35,5 @@ public class WenlvApiProperties {
     /**
      * 请求超时时间（毫秒）
      */
-    private int timeoutMs = 600000;
+    private int timeoutMs = 3600000;
 }

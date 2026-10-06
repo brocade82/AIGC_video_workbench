@@ -17,6 +17,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class WorkbenchMediaOptionsServiceTest {
 
     @Test
+    void offeredVoicesAreValidatedByLanguageAndCannotLeakIntoOtherProviders() {
+        var service = new WorkbenchMediaOptionsService(new MiniMaxAIConfigProperties(),
+                new ComfyUiConfigProperties(), new XfyunTtsConfigProperties(), "api", List.of());
+        var providers = (List<Map<String, Object>>) service.options().get("voiceProviders");
+        var voices = (List<Map<String, String>>) providers.get(0).get("voices");
+        assertEquals(6, voices.stream().filter(v -> "zh".equals(v.get("language"))).count());
+        assertEquals(6, voices.stream().filter(v -> "en".equals(v.get("language"))).count());
+        for (var voice : voices) {
+            assertEquals(voice.get("id"), service.validateVoiceName("edge", voice.get("language"), voice.get("id")));
+            assertThrows(IllegalArgumentException.class, () -> service.validateVoiceName("edge",
+                    "zh".equals(voice.get("language")) ? "en" : "zh", voice.get("id")));
+        }
+        assertEquals("auto", service.validateVoiceName("edge", "zh", null));
+        assertEquals("auto", service.validateVoiceName("xfyun", "zh", "auto"));
+        assertThrows(IllegalArgumentException.class, () -> service.validateVoiceName("xfyun", "zh", "zh-CN-YunxiNeural"));
+        assertThrows(IllegalArgumentException.class, () -> service.validateVoiceName("edge", "zh", "../../voice"));
+    }
+
+    @Test
     void scriptOnlyKeepsKnownChoicesAndMediaGenerationStillRequiresConfiguration() {
         var service = new WorkbenchMediaOptionsService(new MiniMaxAIConfigProperties(),
                 new ComfyUiConfigProperties(), new XfyunTtsConfigProperties(), "api", List.of());
@@ -76,7 +95,8 @@ class WorkbenchMediaOptionsServiceTest {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> videos = (List<Map<String, Object>>) service.options().get("videoProviders");
         assertEquals(List.of(WorkbenchMediaOptionsService.LOCAL, WorkbenchMediaOptionsService.MINIMAX,
-                WorkbenchMediaOptionsService.COMFYUI_CLOUD, WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW),
+                WorkbenchMediaOptionsService.COMFYUI_CLOUD, WorkbenchMediaOptionsService.COMFYUI_CLOUD_NEW,
+                "wan-video", "vidu-video"),
                 videos.stream().map(option -> (String) option.get("id")).toList());
         assertFalse((Boolean) videos.get(1).get("available"));
         assertFalse((Boolean) videos.get(2).get("available"));
@@ -85,6 +105,31 @@ class WorkbenchMediaOptionsServiceTest {
         List<Map<String, Object>> music = (List<Map<String, Object>>) service.options().get("musicProviders");
         assertTrue((Boolean) music.get(0).get("available"));
         assertFalse((Boolean) music.get(1).get("available"));
+
+        // 展示项不能通过直接提交 ID 进入文案或媒体生成流程。
+        for (String group : List.of("musicProviders", "videoProviders", "voiceProviders")) {
+            @SuppressWarnings("unchecked")
+            var providers = (List<Map<String, Object>>) service.options().get(group);
+            for (var provider : providers) {
+                if (!"pending".equals(provider.get("status"))) continue;
+                assertFalse((Boolean) provider.get("available"));
+                String id = (String) provider.get("id");
+                switch (group) {
+                    case "musicProviders" -> {
+                        assertThrows(IllegalArgumentException.class, () -> service.validateMusic(id));
+                        assertThrows(IllegalArgumentException.class, () -> service.scriptMusicChoice(id));
+                    }
+                    case "videoProviders" -> {
+                        assertThrows(IllegalArgumentException.class, () -> service.validateVideo(id));
+                        assertThrows(IllegalArgumentException.class, () -> service.scriptVideoChoice(id));
+                    }
+                    case "voiceProviders" -> {
+                        assertThrows(IllegalArgumentException.class, () -> service.validateVoice(id));
+                        assertThrows(IllegalArgumentException.class, () -> service.scriptVoiceChoice(id));
+                    }
+                }
+            }
+        }
     }
 
     @Test

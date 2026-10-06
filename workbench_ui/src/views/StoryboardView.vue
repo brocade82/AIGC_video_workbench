@@ -1,19 +1,25 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { Check, Film, Refresh } from '@element-plus/icons-vue'
-import { useTaskStore } from '@/stores/tasks'
+import { useTaskStore, taskFromDetail } from '@/stores/tasks'
 import SceneThumb from '@/components/SceneThumb.vue'
 import StageProgress from '@/components/StageProgress.vue'
+import MusicMixControls from '@/components/MusicMixControls.vue'
+import ContentPlanPanel from '@/components/ContentPlanPanel.vue'
+import GenerationInputs from '@/components/GenerationInputs.vue'
+import ExpandableTextarea from '@/components/ExpandableTextarea.vue'
+import VideoSettingsPanel from '@/components/VideoSettingsPanel.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import { emotions } from '@/utils/mock'
 import { checkShot, highestSeverity } from '@/utils/safety'
-import { fetchAssetCatalog, useLibraryAsset, useStoryboardAsset, selectCandidateImage } from '@/api/modules'
+import { fetchAssetCatalog, useLibraryAsset, useStoryboardAsset, selectCandidateImage, fetchMediaOptions, fetchProjectExport } from '@/api/modules'
 import ImageOriginTag from '@/components/ImageOriginTag.vue'
 import { mapAsset } from '@/stores/assets'
-import type { AssetItem, StoryboardShot } from '@/types'
+import type { AssetItem, StoryboardShot, MediaProviderOption } from '@/types'
 import { outputLabel, outputStyle } from '@/utils/videoOutput'
+import { providerOptionLabel } from '@/utils/mediaProvider'
 
 const route = useRoute()
 const router = useRouter()
@@ -25,15 +31,21 @@ const task = computed(() => taskStore.findTask(selectedId.value) ?? editableTask
 const editing = ref<StoryboardShot[]>([])
 const originalShots = ref<StoryboardShot[]>([])
 const selectedSeq = ref(1)
-const rebuildingPlan = ref(false)
 const generatingScene = ref(false)
 const canEdit = computed(() => Boolean(task.value?.shots.length)
-  && !['running', 'pending'].includes(task.value?.status || '') && !rebuildingPlan.value)
+  && !['running', 'pending'].includes(task.value?.status || ''))
 
 const selectedShot = computed(() => editing.value.find((s) => s.seq === selectedSeq.value) ?? editing.value[0] ?? null)
 const selectedFindings = computed(() => (selectedShot.value ? checkShot(selectedShot.value) : []))
 const selectedSeverity = computed(() => highestSeverity(selectedFindings.value))
 const saving = ref(false)
+const exportOpen = ref(false)
+const exporting = ref(false)
+const exportSource = ref<'saved' | 'draft'>('saved')
+const exportRecords = ref(false)
+const mixUpdating = ref(false)
+const technicalUpdating = ref(false)
+const musicMixControls = ref<InstanceType<typeof MusicMixControls> | null>(null)
 const imagePickerOpen = ref(false)
 const libraryImages = ref<AssetItem[]>([])
 const libraryPage = ref(1)
@@ -43,7 +55,14 @@ const libraryTotal = ref(0)
 const libraryLoading = ref(false)
 let libraryRequestNumber = 0
 const replacingImage = ref(false)
-const actionsBusy = computed(() => !canEdit.value || saving.value || replacingImage.value || generatingScene.value)
+const musicDialogOpen = ref(false)
+const musicOptionsLoading = ref(false)
+const musicUpdating = ref(false)
+const musicTaskId = ref('')
+const musicProviders = ref<MediaProviderOption[]>([])
+const musicChoice = ref({ musicProvider: 'none', musicPrompt: '' })
+const chosenMusicProvider = computed(() => musicProviders.value.find(item => item.id === musicChoice.value.musicProvider))
+const actionsBusy = computed(() => !canEdit.value || saving.value || replacingImage.value || generatingScene.value || musicUpdating.value || musicOptionsLoading.value || mixUpdating.value || technicalUpdating.value)
 const canGenerateScene = computed(() => task.value?.params.videoProvider !== 'local')
 const hasUnsavedChanges = computed(() => editing.value.length !== originalShots.value.length
   || editing.value.some((shot) => {
@@ -104,12 +123,39 @@ async function chooseCandidate(index: number) {
   } catch (error: any) { ElMessage.error(error?.response?.data?.message || error?.message || '候选图片选用失败') }
   finally { replacingImage.value = false }
 }
-function exportStoryboard() {
+function openExport() {
+  exportSource.value = task.value?.projectId ? 'saved' : 'draft'
+  exportOpen.value = true
+}
+async function exportStoryboard() {
   if (!task.value) return
-  const document = {title: task.value.title, params: task.value.params, storyboard: editing.value, rag_sources: task.value.ragSources || []}
-  const url = URL.createObjectURL(new Blob([JSON.stringify(document, null, 2)], {type: 'application/json;charset=utf-8'}))
-  const link = window.document.createElement('a'); link.href = url; link.download = `${task.value.title}-分镜.json`; link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  exporting.value = true
+  const current = task.value
+  const source = exportSource.value
+  const draft = editing.value.map(shot => ({ ...shot }))
+  try {
+    const saved = current.projectId ? await fetchProjectExport(current.projectId, exportRecords.value) : null
+    const persisted = saved ? taskFromDetail(saved) : null
+    const document = { schema_version: 'workbench-export-2', exported_at: new Date().toISOString(),
+      source, title: saved?.title || current.title, params: source === 'saved' && persisted ? persisted.params : current.params,
+      storyboard: source === 'saved' && persisted ? persisted.shots : draft,
+      rag_sources: saved?.ragSources || current.ragSources || [],
+      content_plan: saved?.contentPlan || current.contentPlan || {},
+      copywriting: saved?.description ?? current.copywriting ?? '',
+      original_requirements: saved?.customMaterials ?? current.originalRequirements ?? '',
+      stage2_archive_id: saved?.stage2ArchiveId ?? current.stage2ArchiveId,
+      generation_records: exportRecords.value ? saved?.generationRecords || [] : undefined,
+      note: source === 'draft' ? '包含当前未提交的编辑；实际生成记录对应各自生成时间，不代表草稿已经生成。'
+        : '来自后端已保存分镜；实际生成记录对应各自生成时间，记录状态及复用来源见各条记录。' }
+    const url = URL.createObjectURL(new Blob([JSON.stringify(document, null, 2)], {type: 'application/json;charset=utf-8'}))
+    const link = window.document.createElement('a'); link.href = url
+    link.download = `${current.title}-分镜${source === 'draft' ? '-草稿' : ''}.json`; link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    exportOpen.value = false
+    ElMessage.success('分镜 JSON 已导出')
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.message || '导出失败，请检查后端连接后重试')
+  } finally { exporting.value = false }
 }
 
 function syncEditing() {
@@ -131,7 +177,7 @@ watch(
     }
   }
 )
-watch(selectedId, (value) => {
+watch(() => task.value?.id, (value) => {
   if (value) taskStore.ensureDetail(value)
 }, { immediate: true })
 watch(selectedShot, () => {
@@ -148,6 +194,11 @@ function selectTask(id: string) {
 function serialLabel(item: { id: string }) {
   const index = editableTasks.value.findIndex((entry) => entry.id === item.id)
   return index >= 0 ? `第 ${index + 1} 个项目` : '当前项目'
+}
+async function openContent() {
+  if (!task.value) return
+  if (hasUnsavedChanges.value && !(await save())) return
+  await router.push(`/content/${task.value.id}`)
 }
 
 async function save(): Promise<boolean> {
@@ -193,29 +244,6 @@ function syncScriptToVoiceover() {
   selectedShot.value.voiceover = selectedShot.value.script
 }
 
-async function rebuildStoryboardPlan() {
-  if (!task.value || actionsBusy.value) return
-  const taskId = task.value.id
-  try {
-    await ElMessageBox.confirm('将重做整套分镜方案，覆盖所有镜头的文案、手动选图和原分镜记录。已生成的成片会保留，但需要重新生成镜头视频。确定继续？', '重做整套分镜方案', {
-      type: 'warning', confirmButtonText: '确认重做', cancelButtonText: '取消'
-    })
-  } catch {
-    return
-  }
-  rebuildingPlan.value = true
-  try {
-    const next = await taskStore.rebuildStoryboardPlan(taskId)
-    if (!next) return
-    syncEditing()
-    ElMessage.success('整套分镜方案已重做，请检查后更新成片')
-  } catch (error: any) {
-    ElMessage.error(error?.response?.data?.message || error?.message || '分镜方案重做失败')
-  } finally {
-    rebuildingPlan.value = false
-  }
-}
-
 async function regenerateCurrentScene() {
   if (!task.value || !selectedShot.value || actionsBusy.value || !canGenerateScene.value) return
   const taskId = task.value.id
@@ -257,11 +285,53 @@ async function composeOnly() {
   else ElMessage.error(taskStore.findTask(task.value.id)?.error || '现有素材不完整，无法直接合成')
 }
 
+async function openMusicDialog() {
+  if (!task.value || actionsBusy.value) return
+  if (hasUnsavedChanges.value) {
+    ElMessage.warning('请先保存分镜并更新成片，再更换配乐')
+    return
+  }
+  musicTaskId.value = task.value.id
+  musicChoice.value = {
+    musicProvider: task.value.params.musicProvider || 'none',
+    musicPrompt: task.value.params.musicPrompt || ''
+  }
+  musicOptionsLoading.value = true
+  try {
+    const options = await fetchMediaOptions()
+    musicProviders.value = options.musicProviders.filter(item => item.status !== 'pending')
+    if (!musicProviders.value.some(item => item.id === musicChoice.value.musicProvider)) musicChoice.value.musicProvider = 'none'
+    musicDialogOpen.value = true
+  } catch {
+    ElMessage.error('配乐服务加载失败，请重试')
+  } finally {
+    musicOptionsLoading.value = false
+  }
+}
+
+async function updateMusic() {
+  if (musicUpdating.value || !chosenMusicProvider.value?.available) return
+  const id = musicTaskId.value
+  const choice = { ...musicChoice.value, musicPrompt: musicChoice.value.musicProvider === 'none' ? '' : musicChoice.value.musicPrompt.trim() }
+  musicDialogOpen.value = false
+  musicUpdating.value = true
+  ElMessage.info('正在更新配乐并合成成片，可在任务中心查看进度')
+  try {
+    const ok = await taskStore.updateMusicForTask(id, choice)
+    if (ok) ElMessage.success('配乐已更新，成片合成完成')
+    else ElMessage.error(taskStore.findTask(id)?.error || '配乐更新未完成')
+  } finally {
+    musicUpdating.value = false
+  }
+}
+
 function pausePreviewMedia() {
+  musicMixControls.value?.pause()
   previewPanel.value?.querySelectorAll<HTMLMediaElement>('video, audio').forEach(media => media.pause())
 }
 
 function onPreviewMediaPlay(event: Event) {
+  musicMixControls.value?.pause(event.target)
   previewPanel.value?.querySelectorAll<HTMLMediaElement>('video, audio').forEach(media => {
     if (media !== event.target) media.pause()
   })
@@ -355,26 +425,30 @@ onBeforeUnmount(pausePreviewMedia)
                 <span class="project-option-title">{{ item.title }}</span>
               </el-option>
             </el-select>
-            <el-button @click="exportStoryboard">导出分镜 JSON</el-button>
+            <el-button @click="openExport">导出分镜 JSON</el-button>
             <StatusTag :status="task.status" />
             <el-tag v-if="task.renderOutdated" type="warning" effect="light">旧成片待更新</el-tag>
             <el-button type="primary" :icon="Film" :disabled="actionsBusy" @click="renderVideo">更新成片</el-button>
             <el-button :icon="Film" :disabled="actionsBusy" @click="composeOnly">仅重新合成</el-button>
-            <el-dropdown :disabled="actionsBusy" @command="rebuildStoryboardPlan">
-              <el-button :disabled="actionsBusy" :loading="rebuildingPlan">更多操作</el-button>
-              <template #dropdown>
-                <el-dropdown-menu><el-dropdown-item command="rebuild" class="rebuild-plan-action">重做整套分镜方案</el-dropdown-item></el-dropdown-menu>
-              </template>
-            </el-dropdown>
+            <el-button :disabled="actionsBusy" :loading="musicOptionsLoading" @click="openMusicDialog">更换配乐</el-button>
+            <el-button :disabled="actionsBusy" @click="openContent">策划与文案</el-button>
           </div>
         </div>
-        <div v-if="task.jobType === 'WORKBENCH_SCENE_MEDIA'" class="scene-progress">
+        <div v-if="['WORKBENCH_SCENE_MEDIA', 'WORKBENCH_MUSIC_UPDATE'].includes(task.jobType || '')" class="scene-progress">
           <p>{{ task.stageLabel }}</p>
           <el-progress :percentage="task.progress" :status="task.error || task.status === 'failed' ? 'exception' : task.status === 'completed' ? 'success' : undefined" />
         </div>
         <StageProgress v-else :stage="task.stage" :status="task.status" :progress="task.progress" />
         <p class="sub">生成当前分镜只更新所选镜头；更新成片会复用其他有效片段，并生成缺失或已修改的镜头视频。</p>
       </section>
+
+      <ContentPlanPanel :task="task" :disabled="actionsBusy" @edit="openContent" />
+      <VideoSettingsPanel :task="task" :disabled="actionsBusy" :unsaved-changes="hasUnsavedChanges" @busy="technicalUpdating = $event" />
+
+      <MusicMixControls ref="musicMixControls" :task="task" :disabled="actionsBusy" :unsaved-changes="hasUnsavedChanges"
+        @busy="mixUpdating = $event" @play="onPreviewMediaPlay">
+        <GenerationInputs :project-id="task.projectId" kind="MUSIC" :refresh-key="`${task.musicUrl}-${task.status}-${task.renderJobId}`" />
+      </MusicMixControls>
 
       <section v-if="task.shots.length" class="band">
         <div class="band-title">
@@ -427,30 +501,30 @@ onBeforeUnmount(pausePreviewMedia)
             <p class="sub">{{ outputLabel(task?.params) }}</p>
             <p class="sub">画面描述、英文提示词和已选图片用于生成镜头视频；中英文字幕可独立编辑，修改配音后请同步检查字幕。生成前会自动保存编辑。</p>
           </div>
-          <el-button type="primary" :icon="Check" :disabled="actionsBusy" :loading="saving" @click="save">保存分镜</el-button>
+          <div class="editor-save"><el-tag :type="hasUnsavedChanges ? 'warning' : 'info'" size="small">{{ hasUnsavedChanges ? '有未保存的编辑' : '分镜已保存' }}</el-tag><el-button type="primary" :icon="Check" :disabled="actionsBusy" :loading="saving" @click="save">保存分镜</el-button></div>
         </div>
-        <div v-if="!canEdit" class="empty-tip">{{ rebuildingPlan ? '正在重做整套分镜方案，请等待完成' : '任务正在处理，请等待完成后编辑' }}</div>
+        <div v-if="!canEdit" class="empty-tip">任务正在处理，请等待完成后编辑</div>
         <div v-else-if="selectedShot" class="editor-grid">
           <div class="shot-fields">
             <div class="field-row"><label>镜头类型 · {{ planTimes.get(selectedShot.id) }}</label><el-select v-model="selectedShot.shotType" class="full-select"><el-option v-for="role in ['片头', '正片', '片尾']" :key="role" :label="role" :value="role" /></el-select></div>
-            <div class="field-row"><label>英文视频生成提示词</label><el-input v-model="selectedShot.generationPrompt" type="textarea" :rows="3" placeholder="描述画面主体、构图、风格、运镜和光线" /></div>
-            <div class="field-row">
+            <div class="field-row long-field"><label>英文视频生成提示词</label><ExpandableTextarea v-model="selectedShot.generationPrompt" label="英文视频生成提示词" placeholder="描述画面主体、构图、风格、运镜和光线" /></div>
+            <div class="field-row long-field">
               <label>画面描述</label>
-              <el-input v-model="selectedShot.visual" type="textarea" :rows="3" resize="none" />
+              <ExpandableTextarea v-model="selectedShot.visual" label="画面描述" />
             </div>
             <div class="field-row">
               <label>{{ selectedShot.shotType === '片头' || selectedShot.shotType === '片尾' ? '文案与标题卡文字' : '文案' }}</label>
-              <el-input v-model="selectedShot.script" type="textarea" :rows="2" resize="none" />
+              <ExpandableTextarea v-model="selectedShot.script" label="镜头文案" :min-rows="3" :max-rows="8" />
             </div>
             <div class="field-row">
               <div class="field-label">
                 <label>配音台词（{{ task?.params.voiceLanguage === 'en' ? '英文' : '中文' }}）</label>
                 <el-button link type="primary" size="small" @click="syncScriptToVoiceover">{{ task?.params.voiceLanguage === 'en' ? '使用英文字幕作为台词' : '使用文案作为台词' }}</el-button>
               </div>
-              <el-input v-model="selectedShot.voiceover" type="textarea" :rows="2" resize="none" />
+              <ExpandableTextarea v-model="selectedShot.voiceover" label="配音台词" :min-rows="3" :max-rows="8" />
             </div>
-            <div class="field-row"><label>中文字幕</label><el-input v-model="subtitleZh" type="textarea" :rows="2" /></div>
-            <div class="field-row"><label>英文字幕</label><el-input v-model="subtitleEn" type="textarea" :rows="2" /></div>
+            <div class="field-row"><label>中文字幕</label><ExpandableTextarea v-model="subtitleZh" label="中文字幕" :min-rows="3" :max-rows="8" /></div>
+            <div class="field-row"><label>英文字幕</label><ExpandableTextarea v-model="subtitleEn" label="英文字幕" :min-rows="3" :max-rows="8" /></div>
             <div class="field-row">
               <label>情绪</label>
               <el-select v-model="selectedShot.emotion" class="full-select">
@@ -513,6 +587,8 @@ onBeforeUnmount(pausePreviewMedia)
               <span>当前台词</span>
               <p>{{ selectedShot.voiceover || selectedShot.script }}</p>
             </div>
+            <el-alert v-if="selectedShot.timingWarning" :title="selectedShot.timingWarning"
+              type="warning" :closable="false" show-icon />
             <div v-if="selectedShot.voiceUrl" class="audio-track">
               <span>当前镜头配音</span>
               <audio :src="selectedShot.voiceUrl" controls preload="metadata" class="audio-player" @play="onPreviewMediaPlay" />
@@ -534,6 +610,38 @@ onBeforeUnmount(pausePreviewMedia)
           </div>
         </div>
       </section>
+      <section v-if="selectedShot" class="band"><GenerationInputs :project-id="task.projectId" :storyboard-id="selectedShot.id" :refresh-key="`${selectedShot.videoUrl}-${selectedShot.voiceUrl}-${task.status}-${task.renderJobId}`" /></section>
+      <el-dialog v-model="exportOpen" title="导出分镜 JSON" width="min(520px, 92vw)">
+        <el-form label-position="top">
+          <el-form-item label="导出版本"><el-radio-group v-model="exportSource"><el-radio value="saved" :disabled="!task.projectId">后端已保存分镜</el-radio><el-radio value="draft">当前编辑草稿</el-radio></el-radio-group></el-form-item>
+          <el-checkbox v-model="exportRecords" :disabled="!task.projectId">附带实际生成记录与阶段二原始响应</el-checkbox>
+        </el-form>
+        <p v-if="hasUnsavedChanges" class="muted">页面有尚未保存的修改。导出已保存版本时使用后端数据，导出草稿时包含页面修改。</p>
+        <p class="muted">JSON 包含文本、参数和媒体路径。生成记录保留各次提交的版本，实际媒体文件通过预览或成片下载查看。</p>
+        <template #footer><el-button :disabled="exporting" @click="exportOpen = false">取消</el-button><el-button type="primary" :loading="exporting" @click="exportStoryboard">导出 JSON</el-button></template>
+      </el-dialog>
+      <el-dialog v-model="musicDialogOpen" title="更换配乐并合成成片" width="min(560px, 92vw)" class="music-update-dialog">
+        <p class="muted">{{ taskStore.findTask(musicTaskId)?.title }}</p>
+        <p class="music-update-help">使用现有分镜视频和配音，只更新背景音乐并合成成片。相同服务和描述会复用有效音轨。</p>
+        <el-form label-position="top">
+          <el-form-item label="背景音乐服务">
+            <el-select v-model="musicChoice.musicProvider" class="full-select" aria-label="更换背景音乐服务">
+              <el-option v-for="provider in musicProviders" :key="provider.id" :value="provider.id"
+                :label="providerOptionLabel(provider)" :disabled="!provider.available" />
+            </el-select>
+            <p class="muted music-provider-help">{{ chosenMusicProvider?.description }}</p>
+          </el-form-item>
+          <el-form-item v-if="musicChoice.musicProvider !== 'none'" label="背景音乐描述（可选）">
+            <el-input v-model="musicChoice.musicPrompt" type="textarea" :rows="3" maxlength="300" show-word-limit
+              placeholder="例如：轻柔古筝泛音、舒缓节奏与水声，不盖过旁白；留空使用当前分镜配乐建议" />
+          </el-form-item>
+        </el-form>
+        <p v-if="musicChoice.musicProvider === 'none'" class="muted">关闭额外背景音乐后，仍保留视频原声和配音。</p>
+        <template #footer>
+          <el-button @click="musicDialogOpen = false">取消</el-button>
+          <el-button type="primary" :disabled="!chosenMusicProvider?.available || musicUpdating" @click="updateMusic">更新配乐并合成</el-button>
+        </template>
+      </el-dialog>
       <el-dialog v-model="imagePickerOpen" title="从素材库选择图片" width="720px">
         <p class="muted">可选用上传、AI 生成和内置素材库图片；选用后自动保存。未审核图片也可选用，审核状态保持原值。</p>
         <div class="library-filters">
@@ -568,6 +676,8 @@ onBeforeUnmount(pausePreviewMedia)
 </template>
 
 <style scoped>
+.music-update-help { line-height: 1.7; margin: 12px 0 20px; }
+.music-provider-help { margin: 8px 0 0; line-height: 1.6; }
 .candidate-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 16px; }
 .candidate-card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
 .candidate-card .el-image { width: 100%; height: 130px; }
@@ -688,6 +798,7 @@ onBeforeUnmount(pausePreviewMedia)
 .field-row:first-child {
   grid-column: 1 / -1;
 }
+.field-row.long-field { grid-column: 1 / -1; }
 
 .full-select {
   width: 100%;
@@ -841,6 +952,8 @@ onBeforeUnmount(pausePreviewMedia)
   flex-wrap: wrap;
 }
 
+.editor-save { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+
 @media (max-width: 1100px) {
   .editor-grid {
     grid-template-columns: 1fr;
@@ -858,7 +971,6 @@ onBeforeUnmount(pausePreviewMedia)
 </style>
 
 <style>
-.rebuild-plan-action { color: var(--el-color-danger); }
 .project-picker-popup .el-select-dropdown__item {
   height: auto;
   min-height: 36px;

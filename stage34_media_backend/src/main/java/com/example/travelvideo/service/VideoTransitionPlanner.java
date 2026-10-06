@@ -60,7 +60,7 @@ public class VideoTransitionPlanner {
                 secondsForFrames(Math.min(preferredFrames, maxFrames)));
     }
 
-    public double timelineDuration(List<Integer> sceneDurations, List<TransitionSpec> transitions) {
+    public double timelineDuration(List<? extends Number> sceneDurations, List<TransitionSpec> transitions) {
         if (sceneDurations.isEmpty()) {
             if (!transitions.isEmpty()) {
                 throw new IllegalArgumentException("没有分镜时不能存在转场");
@@ -71,16 +71,16 @@ public class VideoTransitionPlanner {
             throw new IllegalArgumentException("转场数量必须比分镜数量少 1");
         }
 
-        long frames = sceneDurations.stream().mapToLong(this::sceneFrameCount).sum();
+        long frames = sceneDurations.stream().mapToLong(value -> sceneFrameCount(value.doubleValue())).sum();
         frames -= transitions.stream().mapToLong(TransitionSpec::durationFrames).sum();
         return secondsForFrames(frames);
     }
 
-    public long sceneFrameCount(int durationSeconds) {
-        if (durationSeconds <= 0) {
+    public long sceneFrameCount(double durationSeconds) {
+        if (!Double.isFinite(durationSeconds) || durationSeconds <= 0) {
             throw new IllegalArgumentException("分镜时长必须大于 0");
         }
-        return (long) durationSeconds * FRAMES_PER_SECOND;
+        return Math.max(1, Math.round(durationSeconds * FRAMES_PER_SECOND));
     }
 
     public static double secondsForFrames(long frames) {

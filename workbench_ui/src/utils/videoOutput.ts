@@ -1,8 +1,8 @@
 import type { GenerateParams } from '@/types'
 
 export function outputSize(params?: Partial<GenerateParams> | null) {
-  const short = params?.outputResolution === '2K' ? 1440 : params?.outputResolution === '1080P' ? 1080 : 720
-  const long = params?.outputResolution === '2K' ? 2560 : params?.outputResolution === '1080P' ? 1920 : 1280
+  const short = params?.outputResolution === '2K' ? 1440 : params?.outputResolution === '1080P' ? 1080 : params?.outputResolution === '480P' ? 480 : 720
+  const long = params?.outputResolution === '2K' ? 2560 : params?.outputResolution === '1080P' ? 1920 : params?.outputResolution === '480P' ? 854 : 1280
   const ratio = params?.aspectRatio || '16:9'
   return { width: ratio === '16:9' ? long : short, height: ratio === '9:16' ? long : short }
 }

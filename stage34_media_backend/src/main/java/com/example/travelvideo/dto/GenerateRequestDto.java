@@ -70,4 +70,19 @@ public class GenerateRequestDto {
     /** 与阶段二约定的新可选字段；现有阶段二可忽略，待其负责人接入。 */
     @JsonProperty("aspect_ratio")
     private String aspectRatio = "16:9";
+
+    @JsonProperty("voice_language")
+    private String voiceLanguage = "zh";
+
+    @JsonProperty("target_duration_seconds")
+    private Integer targetDurationSeconds;
+
+    @JsonProperty("content_plan_override")
+    private java.util.Map<String, Object> contentPlanOverride;
+    @JsonProperty("copywriting_override")
+    private String copywritingOverride;
+    @JsonProperty("title_override")
+    private String titleOverride;
+    @JsonProperty("generation_mode")
+    private String generationMode = "full";
 }

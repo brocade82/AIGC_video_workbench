@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class VideoOutputIntegrationTest {
     @ParameterizedTest
     @CsvSource({"9:16,720P,cover", "1:1,1080P,contain", "16:9,1080P,cover",
+            "16:9,480P,cover", "9:16,480P,contain", "1:1,480P,cover",
             "16:9,2K,cover", "9:16,2K,contain", "1:1,2K,cover"})
     void rendersEachOutputShapeWithSubtitlesAndAudio(String ratio, String resolution, String fit) throws Exception {
         Path ffmpeg = Path.of("..", "tools", "ffmpeg.exe").toAbsolutePath().normalize();
@@ -34,7 +35,7 @@ class VideoOutputIntegrationTest {
         scene.setSubtitle("浙江山水欢迎你||Welcome to Zhejiang"); scene.setTransition("dissolve");
         var probe = new FfmpegMediaProbeService();
         var service = new VideoService(null, null, null, null, probe, new VideoTransitionPlanner(),
-                new VideoMotionTailPlanner(), new SubtitleTimelineService(), null, new FfmpegProcessRunner(), null);
+                new VideoMotionTailPlanner(), new SubtitleTimelineService(), null, new FfmpegProcessRunner(), null, new NarrationTimingService(new FfmpegProcessRunner()));
         service.createSceneVideo(scene, clip.toString(), ffmpeg.toString(), 2, 1.2, 1, true);
         var info = probe.probe(ffmpeg.toString(), clip);
         assertEquals(format.width(), info.width()); assertEquals(format.height(), info.height());

@@ -176,6 +176,7 @@ function typeIcon(type: AssetType) {
           <div class="muted upload-tip">支持 PNG/JPG/WebP、MP3/WAV/AAC、MP4/MOV/WebM；上传后进入待审核</div>
         </template>
       </el-upload>
+      <p class="muted">景区介绍、历史资料等参考文本请到<router-link to="/text-tools">文旅资料</router-link>上传；这里统一保存图片、音频和视频。</p>
     </section>
 
     <section class="band">
@@ -207,7 +208,7 @@ function typeIcon(type: AssetType) {
         <el-button :disabled="!vectorAvailable || !searchQuery.trim() || origin === 'UNKNOWN' || activeTab === 'recent'" :loading="searching" @click="semanticSearch">检索</el-button>
         <el-button v-if="semanticMode" @click="resetSearch">返回素材列表</el-button>
         <el-button :disabled="!vectorAvailable || origin === 'UNKNOWN'" :loading="indexing" @click="buildIndex">补建{{ origin === 'REAL' ? '实拍' : origin === 'AI' ? 'AI' : '全部' }}索引</el-button>
-        <el-button type="primary" plain @click="router.push('/images')">AI 文生图</el-button>
+        <el-button type="primary" plain @click="router.push('/images')">AI 图片生成</el-button>
       </div>
       <p v-if="!vectorAvailable" class="muted">向量化服务尚未启用；图片会先保存，配置后可分别补建索引。</p>
       <p v-if="indexMessage" class="muted">{{ indexMessage }}</p>

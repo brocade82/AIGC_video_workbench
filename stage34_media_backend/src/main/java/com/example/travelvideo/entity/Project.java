@@ -51,14 +51,25 @@ public class Project {
     /** 首次创建时选择的配音语言：zh 中文、en 英文；旧项目为空时使用中文。 */
     private String voiceLanguage;
 
+    /** Edge 声线 ID；auto/空值沿用原有自动选声线逻辑，旧项目无需迁移取值。 */
+    @Column(length = 80)
+    private String voiceName;
+
     private String videoProvider;
 
     /** 项目画幅与最终输出规格；旧项目为空时按 16:9、720P、裁切铺满处理。 */
     private String aspectRatio;
     private String outputResolution;
     private String fitMode;
+    private Integer videoFps;
+    private Integer videoSteps;
+    private Long videoSeed;
 
     private String musicProvider;
+
+    /** 成片配乐增益百分比；为空时沿用所选服务的默认混音。 */
+    private Integer musicVolumePercent;
+    private Boolean musicDuckingEnabled;
 
     /** 用户指定的全片配乐描述；为空时使用阶段二的配乐建议。 */
     @Column(columnDefinition = "TEXT")
@@ -95,6 +106,14 @@ public class Project {
     private String description;
     @Column(columnDefinition = "LONGTEXT")
     private String ragSourcesJson;
+
+    @Column(columnDefinition = "LONGTEXT")
+    private String contentPlanJson;
+    private Boolean contentNeedsStoryboard;
+    private String contentArchiveId;
+
+    /** Current storyboard scheme's Stage2 archive; earlier schemes remain in the project archive. */
+    private String stage2ArchiveId;
 
     /**
      * 项目状态

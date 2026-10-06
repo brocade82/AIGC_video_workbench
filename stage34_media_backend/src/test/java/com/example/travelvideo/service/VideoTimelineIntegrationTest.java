@@ -47,7 +47,7 @@ class VideoTimelineIntegrationTest {
         };
         var probe = new FfmpegMediaProbeService(); var planner = new VideoTransitionPlanner();
         var service = new VideoService(null, null, null, null, probe, planner,
-                new VideoMotionTailPlanner(), new SubtitleTimelineService(), null, runner, null);
+                new VideoMotionTailPlanner(), new SubtitleTimelineService(), null, runner, null, new NarrationTimingService(runner));
         Project project = new Project(); project.setMusicProvider("none"); project.setOutputResolution("2K");
         Path output = root.resolve("2K 空格's 验证/final.mp4");
         double expected = service.composeTimeline(project, scenes, clips, durations, output.toString(), ffmpeg.toString());
@@ -114,7 +114,7 @@ class VideoTimelineIntegrationTest {
         var probe = new FfmpegMediaProbeService();
         var service = new VideoService(null, null, null, null, probe,
                 new VideoTransitionPlanner(), new VideoMotionTailPlanner(), new SubtitleTimelineService(),
-                null, runner, null);
+                null, runner, null, new NarrationTimingService(runner));
         var scenes = new ArrayList<Storyboard>();
         var clips = new ArrayList<String>();
         for (int i = 0; i < durations.size(); i++) {
@@ -186,7 +186,7 @@ class VideoTimelineIntegrationTest {
                 "-c:a", "aac", broken.toString()));
         var service = new VideoService(null, null, null, null, new FfmpegMediaProbeService(),
                 new VideoTransitionPlanner(), new VideoMotionTailPlanner(), new SubtitleTimelineService(),
-                null, runner, null);
+                null, runner, null, new NarrationTimingService(runner));
         var exception = assertThrows(java.io.IOException.class, () -> service.validateOutputVideo(
                 broken.toString(), ffmpeg.toString(), 3, new VideoOutputSettings("16:9", "720P", "cover")));
         assertTrue(exception.getMessage().contains("视频轨在时间线结束前提前终止"));

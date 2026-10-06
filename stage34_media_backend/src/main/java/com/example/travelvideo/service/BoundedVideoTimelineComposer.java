@@ -21,13 +21,25 @@ import java.util.function.Consumer;
 final class BoundedVideoTimelineComposer {
     private final FfmpegProcessRunner runner;
     private final VideoTransitionPlanner planner;
+    private final MusicMixSettings musicMix;
 
     BoundedVideoTimelineComposer(FfmpegProcessRunner runner, VideoTransitionPlanner planner) {
-        this.runner = runner;
-        this.planner = planner;
+        this(runner, planner, MusicMixSettings.defaults(null));
     }
 
-    double compose(List<Storyboard> scenes, List<String> clips, List<Integer> durations,
+    BoundedVideoTimelineComposer(FfmpegProcessRunner runner, VideoTransitionPlanner planner,
+                                 String musicProvider) {
+        this(runner, planner, MusicMixSettings.defaults(musicProvider));
+    }
+
+    BoundedVideoTimelineComposer(FfmpegProcessRunner runner, VideoTransitionPlanner planner,
+                                 MusicMixSettings musicMix) {
+        this.runner = runner;
+        this.planner = planner;
+        this.musicMix = musicMix;
+    }
+
+    double compose(List<Storyboard> scenes, List<String> clips, List<? extends Number> durations,
                    String outputPath, String ffmpeg, String music, Consumer<String> progress) throws Exception {
         if (clips.isEmpty() || scenes.size() != clips.size() || clips.size() != durations.size()) {
             throw new IllegalArgumentException("分镜、片段和时长数量不一致");
@@ -39,7 +51,8 @@ final class BoundedVideoTimelineComposer {
         }
         List<VideoTransitionPlanner.TransitionSpec> transitions = new ArrayList<>();
         for (int i = 1; i < clips.size(); i++) {
-            transitions.add(planner.plan(scenes.get(i - 1).getTransition(), durations.get(i - 1), durations.get(i)));
+            transitions.add(planner.plan(scenes.get(i - 1).getTransition(),
+                    durations.get(i - 1).doubleValue(), durations.get(i).doubleValue()));
         }
         double expected = planner.timelineDuration(durations, transitions);
         Path destination = Path.of(outputPath).toAbsolutePath().normalize();
@@ -49,7 +62,7 @@ final class BoundedVideoTimelineComposer {
         List<Path> parts = new ArrayList<>();
         try {
             for (int i = 0; i < clips.size(); i++) {
-                long frames = planner.sceneFrameCount(durations.get(i));
+                long frames = planner.sceneFrameCount(durations.get(i).doubleValue());
                 long incoming = i == 0 ? 0 : transitions.get(i - 1).durationFrames();
                 long outgoing = i == transitions.size() ? 0 : transitions.get(i).durationFrames();
                 Path body = workspace.resolve("body_" + i + ".mkv"); ownedFiles.add(body);
@@ -151,16 +164,21 @@ final class BoundedVideoTimelineComposer {
                 + "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
                 + "atrim=0:" + format(duration) + ",asetpts=PTS-STARTPTS[voice]");
         String audio = "voice";
-        if (music != null) {
+        if (music != null && musicMix.volumePercent() > 0) {
+            String volume = format(musicMix.volumePercent() / 100.0);
             double in = Math.min(1.20, duration / 4.0), out = Math.min(1.50, duration / 4.0);
             filters.add("[1:a]aresample=48000:async=1:first_pts=0,"
                     + "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                    + "volume=0.18,atrim=0:" + format(duration) + ",asetpts=PTS-STARTPTS,"
+                    + "volume=" + volume + ",atrim=0:" + format(duration) + ",asetpts=PTS-STARTPTS,"
                     + "afade=t=in:st=0:d=" + format(in)
                     + ",afade=t=out:st=" + format(duration - out) + ":d=" + format(out) + "[bgm]");
-            filters.add("[voice]asplit=2[voiceMix][voiceKey]");
-            filters.add("[bgm][voiceKey]sidechaincompress=threshold=0.020:ratio=8:attack=20:release=350[duckedBgm]");
-            filters.add("[voiceMix][duckedBgm]amix=inputs=2:duration=first:normalize=0,aresample=48000[mixedAudio]");
+            if (musicMix.duckingEnabled()) {
+                filters.add("[voice]asplit=2[voiceMix][voiceKey]");
+                filters.add("[bgm][voiceKey]sidechaincompress=" + musicMix.duckingFilter() + "[duckedBgm]");
+                filters.add("[voiceMix][duckedBgm]amix=inputs=2:duration=first:normalize=0,aresample=48000[mixedAudio]");
+            } else {
+                filters.add("[voice][bgm]amix=inputs=2:duration=first:normalize=0,aresample=48000[mixedAudio]");
+            }
             audio = "mixedAudio";
         }
         filters.add("[" + audio + "]loudnorm=I=-16.0:TP=-2.0:LRA=11,"

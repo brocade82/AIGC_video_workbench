@@ -24,6 +24,9 @@ public class ImageModuleProperties {
     private int maxCount = 8;
     private int maxDimension = 2048;
     private int maxPixels = 4194304;
+    private String qwenWorkflow = "classpath:comfyui/qwen_image_21_api.json";
+    private boolean qwenEnabled = true;
+    private String qwenModelLabel = "Qwen Image 2.1";
     public boolean isConfigured() {
         return enabled && !baseUrl.isBlank() && !workflow.isBlank() && !outputNode.isBlank()
                 && hasInput("prompt") && hasInput("seed") && hasInput("width") && hasInput("height");

@@ -15,12 +15,20 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 # ======== LLM 配置 ========
 # 支持 OpenAI 兼容接口（DeepSeek、通义千问、智谱等）
+def _positive_int(name, default):
+    value = int(os.environ.get(name, str(default)))
+    if value <= 0:
+        raise ValueError(f'{name} 必须是正整数')
+    return value
+
+
 LLM_CONFIG = {
     "api_base": os.environ.get("LLM_API_BASE", "https://api.deepseek.com/v1"),
     "api_key": os.environ.get("LLM_API_KEY", ""),
     "model": os.environ.get("LLM_MODEL", "deepseek-chat"),
     "temperature": 0.8,
-    "max_tokens": 8192,
+    "max_tokens": _positive_int('LLM_MAX_TOKENS', 65536),
+    "timeout_seconds": _positive_int('LLM_REQUEST_TIMEOUT_SECONDS', 1200),
 }
 
 # ======== 向量模型配置 ========

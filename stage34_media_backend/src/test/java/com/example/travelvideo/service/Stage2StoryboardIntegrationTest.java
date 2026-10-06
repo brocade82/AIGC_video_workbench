@@ -17,6 +17,57 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class Stage2StoryboardIntegrationTest {
+    @Test void copywritingUsesSavedPlanAndDoesNotReplaceShots() throws Exception {
+        var projects = mock(ProjectRepository.class); var shots = mock(StoryboardRepository.class); var stage2 = mock(WenlvAIProvider.class);
+        var project = project(17); project.setTitle("用户片名"); project.setDescription("已保存的原文案");
+        project.setContentPlanJson("{\"core_angle\":\"家庭慢游\",\"key_elements\":[\"湖畔\"]}");
+        var response = new GenerateResponseDto(); response.setGenerationMode("copywriting"); response.setTitle("湖畔时光");
+        response.setCopywriting("为家人保留一段慢时光。"); response.setContentPlan(new ObjectMapper().readTree(project.getContentPlanJson()));
+        when(projects.findById(17L)).thenReturn(Optional.of(project));
+        when(stage2.generateFullStoryboard(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),eq("zh"),
+                any(),isNull(),eq("用户片名"),eq("copywriting"))).thenAnswer(invocation -> {
+                    assertEquals("家庭慢游", ((com.fasterxml.jackson.databind.JsonNode) invocation.getArgument(9)).path("core_angle").asText());
+                    return response;
+                });
+        service(projects, shots, stage2).generateCopywriting(17L);
+        assertEquals(response.getCopywriting(), project.getDescription()); assertTrue(project.getContentNeedsStoryboard());
+        verifyNoInteractions(shots);
+    }
+
+    @Test void oldStage2CannotSilentlyReplaceSavedContentAndEmptyCopyDoesNotCallApi() {
+        var projects = mock(ProjectRepository.class); var shots = mock(StoryboardRepository.class); var stage2 = mock(WenlvAIProvider.class);
+        var project = project(18); project.setTitle("用户片名"); project.setDescription("用户已经保存的完整文案");
+        when(projects.findById(18L)).thenReturn(Optional.of(project));
+        when(stage2.generateFullStoryboard(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),eq("zh"),
+                isNull(),eq(project.getDescription()),eq("用户片名"),eq("storyboard"))).thenReturn(new GenerateResponseDto());
+        var service = service(projects, shots, stage2);
+        assertTrue(assertThrows(RuntimeException.class, () -> service.regenerateStoryboard(18L,true)).getMessage().contains("更新并重启阶段二"));
+        verifyNoInteractions(shots); assertEquals("用户已经保存的完整文案", project.getDescription());
+        reset(stage2); project.setDescription("");
+        assertThrows(RuntimeException.class, () -> service.regenerateStoryboard(18L,true)); verifyNoInteractions(stage2);
+    }
+
+    @Test void otherRequestsCannotEditAProjectDuringContentGeneration() throws Exception {
+        var projects = mock(ProjectRepository.class); var shots = mock(StoryboardRepository.class); var stage2 = mock(WenlvAIProvider.class);
+        var project = project(19); project.setTitle("用户片名");
+        when(projects.findById(19L)).thenReturn(Optional.of(project));
+        var started = new java.util.concurrent.CountDownLatch(1); var finish = new java.util.concurrent.CountDownLatch(1);
+        when(stage2.generateFullStoryboard(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),eq("zh"),
+                isNull(),isNull(),eq("用户片名"),eq("copywriting"))).thenAnswer(invocation -> {
+                    started.countDown(); assertTrue(finish.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                    var response = new GenerateResponseDto(); response.setGenerationMode("copywriting"); response.setTitle("新标题"); response.setCopywriting("新的完整文案");
+                    return response;
+                });
+        var service = service(projects,shots,stage2); var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var future = executor.submit(() -> service.generateCopywriting(19L));
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(409, assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                    () -> service.requireIdleProject(19L)).getStatusCode().value());
+            finish.countDown(); future.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            service.requireIdleProject(19L);
+        } finally { finish.countDown(); executor.shutdownNow(); }
+    }
     Path root;
     @BeforeEach void createWorkspaceTemp() throws Exception {
         root = Files.createTempDirectory(Path.of("target").toAbsolutePath(), "stage2-integration-");
@@ -51,7 +102,7 @@ class Stage2StoryboardIntegrationTest {
         response.setStoryboard(List.of(opening, ending));
         when(projects.findById(id)).thenReturn(Optional.of(project));
         when(shots.findByProjectIdOrderBySceneNo(id)).thenReturn(List.of());
-        when(stage2.generateFullStoryboard(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(response);
+        when(stage2.generateFullStoryboard(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), eq("zh"))).thenReturn(response);
         var service = service(projects, shots, stage2);
         Path generated = Path.of("data/projects/p" + id).toAbsolutePath().normalize();
         assertFalse(Files.exists(generated));

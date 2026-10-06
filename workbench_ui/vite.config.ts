@@ -19,7 +19,9 @@ export default defineConfig({
       },
       '/api': {
         target: 'http://127.0.0.1:8081',
-        changeOrigin: true
+        changeOrigin: true,
+        proxyTimeout: 65 * 60 * 1000,
+        timeout: 65 * 60 * 1000
       },
       '/data': {
         target: 'http://127.0.0.1:8081',
