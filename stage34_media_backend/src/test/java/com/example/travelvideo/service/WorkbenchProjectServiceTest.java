@@ -203,6 +203,7 @@ class WorkbenchProjectServiceTest {
     void savingEditedShotInvalidatesOnlyDependentGeneratedMedia() {
         Project project = new Project();
         project.setId(7L);
+        project.setDescription("用户确认的完整文案/shot/第二段完整文案");
         project.setVideoStyle("唯美抒情");
         project.setResultVideoReady(true);
         Storyboard shot = existingShot(project, 11L, "旧文案", "旧画面", "旧台词",
@@ -215,7 +216,7 @@ class WorkbenchProjectServiceTest {
         service.saveShots(7L, List.of(editedShot(11L, "新文案", "新画面", "新台词", shot)));
 
         assertEquals(11L, shot.getId());
-        assertEquals("新文案", project.getDescription());
+        assertEquals("用户确认的完整文案/shot/第二段完整文案", project.getDescription());
         assertNull(shot.getImagePath());
         assertNull(shot.getVideoPath());
         assertNull(shot.getVoicePath());
@@ -277,6 +278,7 @@ class WorkbenchProjectServiceTest {
     void singleShotUpdateKeepsPersistedSelectedImage() {
         Project project = new Project();
         project.setId(7L);
+        project.setDescription("独立保存的完整文案/shot/不能被逐镜编辑覆盖");
         Storyboard shot = existingShot(project, 11L, "文案", "旧画面", "台词",
                 "data/projects/p7/scene_1.png", "data/projects/p7/scene_1_api.mp4", "");
         shot.setImageUserSelected(true);
@@ -284,12 +286,14 @@ class WorkbenchProjectServiceTest {
         when(storyboardRepository.save(shot)).thenReturn(shot);
         Storyboard patch = new Storyboard();
         patch.setVisualPrompt("新画面");
+        patch.setCopywriting("新的逐镜文案");
 
         projectService().updateStoryboard(11L, patch);
 
         assertEquals("data/projects/p7/scene_1.png", shot.getImagePath());
         assertTrue(shot.isImageUserSelected());
         assertNull(shot.getVideoPath());
+        assertEquals("独立保存的完整文案/shot/不能被逐镜编辑覆盖", project.getDescription());
     }
 
     @Test

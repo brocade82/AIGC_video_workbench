@@ -51,6 +51,8 @@ const libraryImages = ref<AssetItem[]>([])
 const libraryPage = ref(1)
 const libraryOrigin = ref<'' | 'REAL' | 'AI'>('')
 const libraryLicense = ref<'' | 'UNREVIEWED' | 'REVIEWED' | 'BLOCKED'>('')
+const libraryQuery = ref('')
+const libraryKeyword = ref('')
 const libraryTotal = ref(0)
 const libraryLoading = ref(false)
 let libraryRequestNumber = 0
@@ -352,7 +354,7 @@ async function loadLibraryImages() {
   const request = ++libraryRequestNumber
   libraryLoading.value = true
   try {
-    const catalog = await fetchAssetCatalog({ page: libraryPage.value - 1, size: 24, type: 'image', license: libraryLicense.value, origin: libraryOrigin.value })
+    const catalog = await fetchAssetCatalog({ page: libraryPage.value - 1, size: 24, type: 'image', license: libraryLicense.value, origin: libraryOrigin.value, q: libraryKeyword.value || undefined })
     if (request !== libraryRequestNumber) return
     libraryImages.value = catalog.items.map(mapAsset)
     libraryTotal.value = catalog.total
@@ -364,6 +366,17 @@ async function loadLibraryImages() {
   } finally {
     if (request === libraryRequestNumber) libraryLoading.value = false
   }
+}
+
+async function searchLibraryImages() {
+  libraryKeyword.value = libraryQuery.value.trim()
+  if (libraryPage.value !== 1) libraryPage.value = 1
+  else await loadLibraryImages()
+}
+
+async function clearLibrarySearch() {
+  libraryQuery.value = ''
+  await searchLibraryImages()
 }
 
 async function openAssetPicker() {
@@ -532,10 +545,10 @@ onBeforeUnmount(pausePreviewMedia)
               </el-select>
             </div>
             <div class="field-row">
-              <label>{{ selectedShot.seq === 1 ? '全片配乐建议（首镜头）' : '当前镜头配乐建议' }}</label>
+              <label>当前镜头配乐建议</label>
               <el-input v-model="selectedShot.music" type="textarea" :rows="2" resize="none"
-                :disabled="task?.params.musicProvider === 'none' || selectedShot.seq !== 1"
-                placeholder="阶段二的配乐建议；创建时填写的背景音乐描述优先" />
+                :disabled="task?.params.musicProvider === 'none'"
+                placeholder="自动配乐会汇总各镜头建议、情绪和时长；用户填写的全片音乐描述优先" />
             </div>
             <div class="field-row">
               <label>镜头时长（秒）</label>
@@ -633,7 +646,7 @@ onBeforeUnmount(pausePreviewMedia)
           </el-form-item>
           <el-form-item v-if="musicChoice.musicProvider !== 'none'" label="背景音乐描述（可选）">
             <el-input v-model="musicChoice.musicPrompt" type="textarea" :rows="3" maxlength="300" show-word-limit
-              placeholder="例如：轻柔古筝泛音、舒缓节奏与水声，不盖过旁白；留空使用当前分镜配乐建议" />
+              placeholder="例如：轻柔古筝泛音、舒缓节奏与水声，不盖过旁白；留空汇总各镜头配乐、情绪和时长" />
           </el-form-item>
         </el-form>
         <p v-if="musicChoice.musicProvider === 'none'" class="muted">关闭额外背景音乐后，仍保留视频原声和配音。</p>
@@ -653,6 +666,12 @@ onBeforeUnmount(pausePreviewMedia)
             <el-option label="受限" value="BLOCKED" />
           </el-select>
         </div>
+        <div class="library-search-row">
+          <el-input v-model="libraryQuery" maxlength="200" aria-label="搜索素材库图片"
+            placeholder="搜索图片名称、描述、来源或 AI 提示词" clearable @keyup.enter="searchLibraryImages" @clear="clearLibrarySearch" />
+          <el-button :loading="libraryLoading" @click="searchLibraryImages">搜索</el-button>
+        </div>
+        <p class="muted library-result-count">{{ libraryKeyword ? `搜索结果共 ${libraryTotal} 张图片` : `共 ${libraryTotal} 张图片` }}</p>
         <div v-loading="libraryLoading" class="library-image-grid">
           <div v-for="asset in libraryImages" :key="asset.id" class="library-image-card">
             <el-image v-if="asset.url" :src="asset.url" :alt="asset.name" fit="cover" class="library-image"
@@ -688,6 +707,9 @@ onBeforeUnmount(pausePreviewMedia)
 
 .library-filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .library-review-filter { width: 150px; }
+.library-search-row { display: flex; gap: 10px; margin-bottom: 10px; }
+.library-search-row .el-input { min-width: 0; flex: 1; }
+.library-result-count { margin: 0 0 10px; }
 .library-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; max-height: 52vh; overflow-y: auto; margin-bottom: 16px; }
 .library-image-card { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
 .library-image { width: 100%; height: 100px; border-radius: 4px; }

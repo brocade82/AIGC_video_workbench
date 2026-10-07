@@ -22,6 +22,7 @@ os.chdir(PROJECT_ROOT)
 sys.path.insert(0, PROJECT_ROOT)
 from backend.config import LLM_CONFIG
 from backend.service_guard import stage2_service_guard, Stage2AlreadyRunning
+from backend.progress_logging import uvicorn_log_config
 
 
 def configure_console():
@@ -123,6 +124,7 @@ def main():
                 reload=args.reload,
                 log_level='info',
                 access_log=True,
+                log_config=uvicorn_log_config(),
             )
     except Stage2AlreadyRunning as error:
         print('[启动失败] ' + str(error), file=sys.stderr, flush=True)

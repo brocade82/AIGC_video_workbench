@@ -16,6 +16,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -139,7 +140,10 @@ public class WorkbenchMusicService {
                 || WorkbenchMediaOptionsService.NO_MUSIC.equals(selected)) return;
         List<Storyboard> shots = storyboardRepository.findByProjectIdOrderBySceneNo(project.getId());
         String expected = fingerprint(selected, prompt(project, shots), duration(project, shots));
-        if (!Objects.equals(expected, project.getMusicFingerprint())
+        // 历史自动配乐可继续仅合成；主动更新配乐时会采用新的全片描述。
+        boolean legacyTrack = (project.getMusicPrompt() == null || project.getMusicPrompt().isBlank())
+                && Objects.equals(fingerprint(selected, legacyPrompt(project, shots), duration(project, shots)), project.getMusicFingerprint());
+        if ((!Objects.equals(expected, project.getMusicFingerprint()) && !legacyTrack)
                 || !validMusic(project.getMusicPath())) {
             throw new IllegalArgumentException("背景音乐待生成，请选择按修改重新生成并成片");
         }
@@ -163,11 +167,50 @@ public class WorkbenchMusicService {
 
     private String prompt(Project project, List<Storyboard> shots) {
         String base = project.getMusicPrompt();
-        if (base == null || base.isBlank()) {
-            base = shots.stream().map(Storyboard::getBgmStyle)
-                    .filter(value -> value != null && !value.isBlank())
-                    .findFirst().orElse(project.getVideoStyle());
+        if (base == null || base.isBlank()) base = automaticPrompt(project, shots);
+        return base.trim() + "。纯器乐，无人声，适合作为旁白背景。";
+    }
+
+    private String automaticPrompt(Project project, List<Storyboard> shots) {
+        String style = compact(project.getVideoStyle(), 40);
+        if (style.isBlank()) style = "舒缓器乐";
+        String location = compact((Objects.toString(project.getCity(), "") + " "
+                + Objects.toString(project.getScenicSpot(), "")).trim(), 60);
+        String header = "全片连贯配乐；目标 " + duration(project, shots) + " 秒；风格：" + style
+                + (location.isBlank() ? "" : "；场景：" + location) + "。分镜配乐与情绪走向（计划时间段）：";
+        String ending = "保持统一音乐主题，随镜头自然变化，段间平滑衔接，避免每段重新起奏，结尾自然收束";
+        List<Storyboard> ordered = shots.stream().sorted(Comparator.comparing(Storyboard::getSceneNo,
+                Comparator.nullsLast(Comparator.naturalOrder()))).toList();
+        // 逐步精简每条建议，仍保留所有镜头；给平台描述转换和通用约束留出空间。
+        for (int fieldLimit : new int[]{80, 48, 28, 16, 8}) {
+            StringBuilder description = new StringBuilder(header);
+            long start = 0;
+            for (int i = 0; i < ordered.size(); i++) {
+                Storyboard shot = ordered.get(i);
+                long length = shot.getDuration() == null ? 0 : Math.max(0, shot.getDuration());
+                String music = compact(shot.getBgmStyle(), fieldLimit);
+                String emotion = compact(shot.getEmotion(), Math.min(fieldLimit, 16));
+                description.append(i + 1).append('（').append(start).append('–').append(start + length).append("秒）：");
+                description.append(music.isBlank() ? "沿用全片音乐主题" : music);
+                if (!emotion.isBlank()) description.append("，情绪：").append(emotion);
+                description.append('；');
+                start += length;
+            }
+            description.append(ending);
+            if (description.length() <= 1600) return description.toString();
         }
+        throw new IllegalArgumentException("分镜配乐建议过多，请填写简洁的全片背景音乐描述");
+    }
+
+    private static String compact(String value, int limit) {
+        String text = value == null ? "" : value.trim().replaceAll("\\s+", " ");
+        if (text.codePointCount(0, text.length()) <= limit) return text;
+        return text.substring(0, text.offsetByCodePoints(0, limit - 1)) + "…";
+    }
+
+    private String legacyPrompt(Project project, List<Storyboard> shots) {
+        String base = shots.stream().map(Storyboard::getBgmStyle).filter(value -> value != null && !value.isBlank())
+                .findFirst().orElse(project.getVideoStyle());
         if (base == null || base.isBlank()) base = "舒缓器乐";
         return base.trim() + "。纯器乐，无人声，适合作为旁白背景。";
     }

@@ -134,6 +134,9 @@ export interface GenerateTask {
   copywriting?: string
   contentArchiveId?: string | null
   contentNeedsStoryboard?: boolean
+  contentSavedAt?: string | null
+  contentGeneratedAt?: string | null
+  storyboardGeneratedAt?: string | null
   contentPlan?: Record<string, unknown>
   originalRequirements?: string
   stage2ArchiveId?: string | null

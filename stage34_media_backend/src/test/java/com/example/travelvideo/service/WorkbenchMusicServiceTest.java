@@ -30,6 +30,89 @@ import static org.mockito.Mockito.when;
 class WorkbenchMusicServiceTest {
     @TempDir Path temp;
 
+    @Test void automaticMusicFollowsEveryShotAndChangesBeyondFirstShotInvalidateCache() throws Exception {
+        RecordingProvider provider = new RecordingProvider();
+        Project project = new Project(); project.setId(23L); project.setDuration("30s");
+        project.setCity("湖州"); project.setScenicSpot("南浔古镇"); project.setVideoStyle("唯美抒情");
+        project.setMusicProvider(provider.id());
+        Storyboard first = musicShot(1, 4, "轻柔古筝", "宁静");
+        Storyboard second = musicShot(2, 12, "弦乐渐强", "期待");
+        Storyboard third = musicShot(3, 14, "钢琴余音", "温暖");
+        var scenes = List.of(third, first, second);
+        var repository = mock(StoryboardRepository.class);
+        when(repository.findByProjectIdOrderBySceneNo(23L)).thenReturn(scenes);
+        var service = musicService(provider, repository);
+        service.prepare(project, scenes, temp);
+        assertTrue(provider.lastPrompt.contains("南浔古镇"));
+        assertTrue(provider.lastPrompt.contains("1（0–4秒）：轻柔古筝，情绪：宁静"));
+        assertTrue(provider.lastPrompt.contains("2（4–16秒）：弦乐渐强，情绪：期待"));
+        assertTrue(provider.lastPrompt.contains("3（16–30秒）：钢琴余音，情绪：温暖"));
+        assertTrue(provider.lastPrompt.contains("纯器乐，无人声"));
+        service.prepare(project, scenes, temp); assertEquals(1, provider.calls);
+        second.setBgmStyle("节奏鼓点");
+        assertThrows(IllegalArgumentException.class, () -> service.requireExisting(project));
+        service.prepare(project, scenes, temp); assertEquals(2, provider.calls);
+        assertTrue(provider.lastPrompt.contains("节奏鼓点"));
+        third.setEmotion("怀旧");
+        assertThrows(IllegalArgumentException.class, () -> service.requireExisting(project));
+        service.prepare(project, scenes, temp); assertEquals(3, provider.calls);
+        second.setDuration(10);
+        assertThrows(IllegalArgumentException.class, () -> service.requireExisting(project));
+        service.prepare(project, scenes, temp); assertEquals(4, provider.calls);
+        assertTrue(provider.lastPrompt.contains("3（14–28秒）"));
+    }
+
+    @Test void explicitMusicDescriptionRemainsAuthoritativeAndDoesNotRegenerateForShotEdits() throws Exception {
+        RecordingProvider provider = new RecordingProvider();
+        Project project = new Project(); project.setDuration("30s"); project.setMusicProvider(provider.id());
+        project.setMusicPrompt("慢速钢琴，全片平静");
+        Storyboard shot = musicShot(1, 30, "摇滚", "激昂");
+        var service = musicService(provider, mock(StoryboardRepository.class));
+        service.prepare(project, List.of(shot), temp);
+        assertEquals("慢速钢琴，全片平静。纯器乐，无人声，适合作为旁白背景。", provider.lastPrompt);
+        shot.setEmotion("怀旧"); shot.setBgmStyle("鼓点"); shot.setDuration(29);
+        service.prepare(project, List.of(shot), temp); assertEquals(1, provider.calls);
+        assertEquals("慢速钢琴，全片平静", project.getMusicPrompt());
+    }
+
+    @Test void longAutomaticDescriptionsStayBoundedAndRetainAllShotTimeRanges() throws Exception {
+        RecordingProvider provider = new RecordingProvider();
+        Project project = new Project(); project.setDuration("30s"); project.setMusicProvider(provider.id());
+        List<Storyboard> scenes = new java.util.ArrayList<>();
+        for (int i = 0; i < 20; i++) scenes.add(musicShot(i + 1, 2, "钢琴🎵弦乐".repeat(30), "轻柔温暖".repeat(10)));
+        musicService(provider, mock(StoryboardRepository.class)).prepare(project, scenes, temp);
+        assertTrue(provider.lastPrompt.length() < 2000);
+        for (int i = 0; i < 20; i++) assertTrue(provider.lastPrompt.contains((i + 1) + "（" + i * 2 + "–" + (i + 1) * 2 + "秒）"));
+    }
+
+    @Test void historicalTrackCanStillBeComposedAndExplicitUpdateUsesFullFilmDescription() throws Exception {
+        RecordingProvider provider = new RecordingProvider();
+        Project project = new Project(); project.setId(24L); project.setDuration("30s"); project.setMusicProvider(provider.id());
+        var scenes = List.of(musicShot(1, 15, "古筝", "宁静"), musicShot(2, 15, "钢琴", "温暖"));
+        String oldPrompt = "古筝。纯器乐，无人声，适合作为旁白背景。";
+        Path oldTrack = temp.resolve("old.wav"); provider.generate(oldPrompt, 30, oldTrack);
+        project.setMusicPath(oldTrack.toString());
+        project.setMusicFingerprint(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest((provider.id() + "\n" + oldPrompt + "\n30").getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        var repository = mock(StoryboardRepository.class);
+        when(repository.findByProjectIdOrderBySceneNo(24L)).thenReturn(scenes);
+        var service = musicService(provider, repository);
+        service.requireExisting(project); assertEquals(1, provider.calls);
+        service.prepare(project, scenes, temp); assertEquals(2, provider.calls);
+        assertTrue(provider.lastPrompt.contains("钢琴")); assertTrue(Files.exists(oldTrack));
+    }
+
+    private WorkbenchMusicService musicService(RecordingProvider provider, StoryboardRepository repository) {
+        return new WorkbenchMusicService(new WorkbenchMediaOptionsService(new MiniMaxAIConfigProperties(),
+                new ComfyUiConfigProperties(), new XfyunTtsConfigProperties(), "api", List.of(provider)),
+                mock(ProjectRepository.class), repository, new FileValidationService());
+    }
+
+    private Storyboard musicShot(int scene, int duration, String style, String emotion) {
+        Storyboard shot = new Storyboard(); shot.setSceneNo(scene); shot.setDuration(duration);
+        shot.setBgmStyle(style); shot.setEmotion(emotion); return shot;
+    }
+
     @Test void switchingProvidersOnlyReplacesMusicAndNoneRemovesExtraTrack() throws Exception {
         RecordingProvider first = new RecordingProvider();
         RecordingProvider second = new RecordingProvider(); second.providerId = "another-music";
@@ -148,6 +231,7 @@ class WorkbenchMusicServiceTest {
         boolean configured = true;
         String providerId = "test-music";
         boolean fail;
+        String lastPrompt;
 
         @Override public String id() { return providerId; }
         @Override public String label() { return "测试音乐"; }
@@ -156,6 +240,7 @@ class WorkbenchMusicServiceTest {
         @Override
         public void generate(String prompt, int durationSeconds, Path outputPath) throws Exception {
             calls++;
+            lastPrompt = prompt;
             assertEquals(30, durationSeconds);
             if (fail) {
                 Files.writeString(outputPath, "incomplete audio");

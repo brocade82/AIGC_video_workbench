@@ -19,13 +19,21 @@ $Processes = @(Get-CimInstance Win32_Process)
 $ByPid = @{}
 foreach ($process in $Processes) { $ByPid[[int]$process.ProcessId] = $process }
 $Targets = @{}
+# Do not kill the closer, a controller invoking it, or their parent shells via /T.
+# Each service and managed child is still discovered separately below.
+$ProtectedIds = @{}
+$ancestorId = $PID
+while ($ancestorId -gt 0 -and $ByPid.ContainsKey($ancestorId) -and -not $ProtectedIds.ContainsKey($ancestorId)) {
+    $ProtectedIds[$ancestorId] = $true
+    $ancestorId = [int]$ByPid[$ancestorId].ParentProcessId
+}
 
 function Add-ProcessTree([int]$ProcessId, [string]$Reason) {
     $queue = New-Object 'System.Collections.Generic.Queue[int]'
     $queue.Enqueue($ProcessId)
     while ($queue.Count -gt 0) {
         $id = $queue.Dequeue()
-        if ($id -eq $PID -or $Targets.ContainsKey($id) -or -not $ByPid.ContainsKey($id)) { continue }
+        if ($ProtectedIds.ContainsKey($id) -or $Targets.ContainsKey($id) -or -not $ByPid.ContainsKey($id)) { continue }
         $item = $ByPid[$id]
         if ($item.Name -in @('explorer.exe', 'idea64.exe', 'Code.exe', 'devenv.exe')) { continue }
         try {
@@ -54,6 +62,7 @@ function Add-ProjectLaunchWrappers([int]$ProcessId, [string]$Reason) {
         $seen[$current] = $true
         $item = $ByPid[$current]
         $parentId = [int]$item.ParentProcessId
+        if ($ProtectedIds.ContainsKey($parentId)) { break }
         if (-not $ByPid.ContainsKey($parentId)) { break }
         $parent = $ByPid[$parentId]
         if ($parent.Name -in @('explorer.exe', 'idea64.exe', 'Code.exe', 'devenv.exe', 'powershell.exe', 'pwsh.exe')) { break }
@@ -166,7 +175,7 @@ try {
         $isApp = $name -in @('java.exe', 'javaw.exe', 'python.exe', 'pythonw.exe', 'node.exe', 'nodejs.exe',
             'npm.exe', 'pnpm.exe', 'cmd.exe', 'uv.exe', 'uvicorn.exe', 'ffmpeg.exe')
         $isProjectShell = $name -in @('powershell.exe', 'pwsh.exe') -and
-            $command -match '(?i)(scripts[\\/](?:start-workbench|workbench-console|run-stage2|run-demo|stop-workbench)\.ps1|stage34_media_backend[\\/](?:connect-comfyui(?:-new|-images)?\.ps1))'
+            $command -match '(?i)(scripts[\\/](?:start-workbench|workbench-console|workbench-worker|run-stage2|run-demo)\.ps1|stage34_media_backend[\\/](?:connect-comfyui(?:-new|-images)?\.ps1))'
         if ($process.ProcessId -ne $PID -and $inProject -and ($isApp -or $isProjectShell)) {
             Add-ProcessTree ([int]$process.ProcessId) '命令行属于本项目目录'
             Add-ProjectLaunchWrappers ([int]$process.ProcessId) '命令行属于本项目目录'
@@ -186,7 +195,8 @@ try {
             $live = Get-Process -Id ([int]$state.ProcessId) -ErrorAction Stop
             $line = [string]$tracked.CommandLine
             if ($live.StartTime.ToUniversalTime().Ticks.ToString() -eq [string]$state.StartTicks -and
-                $line.IndexOf($CurrentPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                ($line.IndexOf($CurrentPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                 $line.IndexOf((Join-Path $PSScriptRoot 'workbench-worker.ps1'), [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
                 Add-ProcessTree ([int]$state.ProcessId) '一键启动记录的进程'
             }
         } catch { }
@@ -194,7 +204,7 @@ try {
 
     if (-not $WhatIf) {
         New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
-        'q' | Set-Content -LiteralPath $StopRequest -Encoding UTF8
+        'shutdown' | Set-Content -LiteralPath $StopRequest -Encoding UTF8
     }
     if ($Targets.Count -eq 0) {
         Write-Host '没有发现正在运行的本项目服务、SSH 隧道或受管启动进程。' -ForegroundColor Yellow
@@ -235,7 +245,7 @@ try {
     }
 } catch {
     Write-Host ("关闭脚本出错：" + $_.Exception.Message) -ForegroundColor Red
-    exit 1
+    throw
 }
 
 Start-Sleep -Milliseconds 300

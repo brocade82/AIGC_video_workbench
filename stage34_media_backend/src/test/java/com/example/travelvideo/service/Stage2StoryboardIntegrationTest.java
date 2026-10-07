@@ -9,6 +9,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -56,6 +59,7 @@ class Stage2StoryboardIntegrationTest {
                 isNull(),isNull(),eq("用户片名"),eq("copywriting"))).thenAnswer(invocation -> {
                     started.countDown(); assertTrue(finish.await(5, java.util.concurrent.TimeUnit.SECONDS));
                     var response = new GenerateResponseDto(); response.setGenerationMode("copywriting"); response.setTitle("新标题"); response.setCopywriting("新的完整文案");
+                    response.setContentPlan(new ObjectMapper().readTree("{\"core_angle\":\"城市慢游\"}"));
                     return response;
                 });
         var service = service(projects,shots,stage2); var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -85,6 +89,98 @@ class Stage2StoryboardIntegrationTest {
     private Project project(long id) {
         var p = new Project(); p.setId(id); p.setCity("杭州"); p.setTheme("非遗文化"); p.setDuration("30s"); p.setVideoStyle("唯美抒情");
         return p;
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"{}", "null", "{\"core_angle\":\"  \",\"emotional_tone\":\"\",\"key_elements\":[\"\"],\"narrative_rhythm\":\"\",\"style_notes\":\"\"}"})
+    void emptyPlanningDoesNotSkipStage2PlanningAndGeneratedPlanIsSaved(String savedPlan) throws Exception {
+        var projects = mock(ProjectRepository.class); var shots = mock(StoryboardRepository.class); var stage2 = mock(WenlvAIProvider.class);
+        var p = project(85); p.setTitle("用户片名"); p.setDescription("原有完整文案");
+        p.setContentPlanJson(savedPlan == null || savedPlan.isEmpty() ? null : savedPlan);
+        when(projects.findById(85L)).thenReturn(Optional.of(p));
+        var response = new GenerateResponseDto(); response.setGenerationMode("copywriting");
+        response.setTitle("杭州慢游"); response.setCopywriting("新的完整文案");
+        response.setContentPlan(new ObjectMapper().readTree("{\"core_angle\":\"丝线串起杭州\",\"emotional_tone\":\"温暖\",\"key_elements\":[\"西湖\"],\"narrative_rhythm\":\"递进\",\"style_notes\":\"自然光\"}"));
+        when(stage2.generateFullStoryboard(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),eq("zh"),
+                isNull(),isNull(),eq("用户片名"),eq("copywriting"))).thenReturn(response);
+        var service = service(projects,shots,stage2);
+        var archive = new GenerationArchiveService(root.toString());
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"generationArchive",archive);
+        service.generateCopywriting(85L);
+        assertEquals("丝线串起杭州", new ObjectMapper().readTree(p.getContentPlanJson()).path("core_angle").asText());
+        assertEquals("新的完整文案", p.getDescription());
+        assertNotNull(p.getContentSavedAt()); assertEquals(p.getContentSavedAt(), p.getContentGeneratedAt());
+        assertNull(p.getStoryboardGeneratedAt()); assertTrue(p.getContentNeedsStoryboard());
+        assertEquals(p.getContentArchiveId(), archive.list(85L,null,"STAGE2",false).get(0).get("id"));
+        verifyNoInteractions(shots);
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"{}", "null", "{\"core_angle\":\"\",\"key_elements\":[],\"style_notes\":\" \"}"})
+    void emptyGeneratedPlanningCannotEraseExistingValidPlanning(String generatedPlan) throws Exception {
+        var projects = mock(ProjectRepository.class); var shots = mock(StoryboardRepository.class); var stage2 = mock(WenlvAIProvider.class);
+        var p = project(86); p.setTitle("用户片名");
+        p.setContentPlanJson("{\"core_angle\":\"家庭慢游\",\"key_elements\":[\"湖畔\"],\"style_notes\":\"暖色调\"}");
+        var previous = new ObjectMapper().readTree(p.getContentPlanJson());
+        when(projects.findById(86L)).thenReturn(Optional.of(p));
+        var response = new GenerateResponseDto(); response.setGenerationMode("copywriting"); response.setTitle("新片名"); response.setCopywriting("新的完整文案");
+        response.setContentPlan(generatedPlan == null || generatedPlan.isEmpty() ? null : new ObjectMapper().readTree(generatedPlan));
+        when(stage2.generateFullStoryboard(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),eq("zh"),
+                any(),isNull(),anyString(),eq("copywriting"))).thenReturn(response);
+        service(projects,shots,stage2).generateCopywriting(86L);
+        assertEquals(previous, new ObjectMapper().readTree(p.getContentPlanJson()));
+        verifyNoInteractions(shots);
+    }
+
+    @Test void generationWithoutAnyValidPlanFailsBeforeReplacingSavedContent() {
+        var projects = mock(ProjectRepository.class); var shots = mock(StoryboardRepository.class); var stage2 = mock(WenlvAIProvider.class);
+        var p = project(87); p.setTitle("用户片名"); p.setDescription("已确认的完整文案");
+        when(projects.findById(87L)).thenReturn(Optional.of(p));
+        var response = new GenerateResponseDto(); response.setGenerationMode("copywriting"); response.setTitle("无效的新片名"); response.setCopywriting("不应保存的文案");
+        when(stage2.generateFullStoryboard(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),eq("zh"),
+                isNull(),isNull(),anyString(),eq("copywriting"))).thenReturn(response);
+        assertTrue(assertThrows(RuntimeException.class,()->service(projects,shots,stage2).generateCopywriting(87L)).getMessage().contains("未返回有效内容策划"));
+        assertEquals("已确认的完整文案",p.getDescription()); assertEquals("用户片名",p.getTitle());
+        assertNull(p.getContentSavedAt()); assertNull(p.getContentGeneratedAt());
+        verify(projects,never()).save(any()); verifyNoInteractions(shots);
+    }
+
+    @Test void generatingSavedStoryboardsKeepsFullCopyAndPreservesNonblankPlanFields() throws Exception {
+        var projects = mock(ProjectRepository.class); var shots = mock(StoryboardRepository.class); var stage2 = mock(WenlvAIProvider.class);
+        var p = project(88); p.setTitle("用户片名"); p.setDescription("确认的完整文案/shot/第二段");
+        p.setContentPlanJson("{\"core_angle\":\"家庭慢游\",\"style_notes\":\"暖色调\"}");
+        var copyTime = java.time.LocalDateTime.of(2026,10,5,20,23); p.setContentGeneratedAt(copyTime);
+        when(projects.findById(88L)).thenReturn(Optional.of(p));
+        var response = new GenerateResponseDto(); response.setGenerationMode("storyboard");
+        response.setTitle("不应替换用户片名"); response.setCopywriting("不应替换完整文案");
+        response.setContentPlan(new ObjectMapper().readTree("{\"core_angle\":\"\",\"style_notes\":\"\",\"emotional_tone\":\"温暖\"}"));
+        var shot = new GenerateResponseDto.StoryboardShotDto(); shot.setShotId(1); shot.setDurationSeconds(30.0);
+        shot.setVisualDescription("西湖晨雾"); shot.setNarration("湖畔的慢生活"); response.setStoryboard(List.of(shot));
+        when(stage2.generateFullStoryboard(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),eq("zh"),
+                any(),eq(p.getDescription()),eq(p.getTitle()),eq("storyboard"))).thenReturn(response);
+        var service = service(projects,shots,stage2); var archive = new GenerationArchiveService(root.toString());
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"generationArchive",archive);
+        service.regenerateStoryboard(88L,true);
+        assertEquals("用户片名",p.getTitle()); assertEquals("确认的完整文案/shot/第二段",p.getDescription());
+        var saved = new ObjectMapper().readTree(p.getContentPlanJson());
+        assertEquals("家庭慢游",saved.path("core_angle").asText()); assertEquals("暖色调",saved.path("style_notes").asText());
+        assertEquals("温暖",saved.path("emotional_tone").asText()); assertFalse(p.getContentNeedsStoryboard());
+        assertEquals(copyTime,p.getContentGeneratedAt()); assertNotNull(p.getStoryboardGeneratedAt());
+        assertEquals(p.getStage2ArchiveId(),p.getContentArchiveId());
+        assertEquals(p.getStage2ArchiveId(),archive.list(88L,null,"STAGE2",false).get(0).get("id"));
+        verify(shots).saveAll(anyList());
+    }
+
+    @Test void savingSemanticallyUnchangedEmptyPlanDoesNotMarkStoryboardsOutdated() {
+        var projects = mock(ProjectRepository.class); var shots = mock(StoryboardRepository.class); var stage2 = mock(WenlvAIProvider.class);
+        var p = project(89); p.setTitle("用户片名"); p.setDescription("完整文案"); p.setContentNeedsStoryboard(false);
+        p.setContentPlanJson("{\"core_angle\":\"\",\"key_elements\":[]}");
+        when(projects.findById(89L)).thenReturn(Optional.of(p));
+        service(projects,shots,stage2).saveContent(89L,p.getTitle(),Map.of("core_angle"," ","key_elements",List.of()),p.getDescription(),"");
+        assertEquals("{}",p.getContentPlanJson()); assertFalse(p.getContentNeedsStoryboard());
+        assertNotNull(p.getContentSavedAt()); verifyNoInteractions(shots,stage2);
     }
     @Test void mapsNewRolesPromptsUploadsAndAvoidsWholeScriptFallback() throws Exception {
         Path image = root.resolve("assets/user_uploads/images/fixture.png");

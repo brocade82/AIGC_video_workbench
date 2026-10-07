@@ -2,7 +2,6 @@
 $LauncherFile = Join-Path $PSScriptRoot 'start-workbench.ps1'
 $StopRequest = Join-Path $RuntimeDir 'stop.request'
 $script:InputText = ''
-$ManagedIds = @('Stage2', 'Backend', 'Frontend', 'CloudOld', 'CloudNew', 'CloudImages')
 $services = @(
     [pscustomobject]@{ Id = 'Stage2'; Name = '阶段二'; Port = 8080; Url = 'http://127.0.0.1:8080/api/health'; Interactive = $false },
     [pscustomobject]@{ Id = 'Backend'; Name = '阶段三四'; Port = 8081; Url = 'http://127.0.0.1:8081/api/workbench/system/status'; Interactive = $false },
@@ -66,25 +65,14 @@ function Handle-ControllerCommand {
     return $false
 }
 
-function Stop-ManagedServices {
-    # Validate both process creation time and this project's launcher path before killing a tree.
-    # This never kills processes merely because they listen on a port or share an executable name.
-    $stopped = 0
-    foreach ($id in @($ManagedIds + @('Stage2.viewer', 'Backend.viewer'))) {
-        $process = Get-ManagedProcess $id
-        if ($process -and $process.Id -ne $PID) {
-            Write-Host ("[关闭] {0}（PID {1}）" -f $id, $process.Id)
-            & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $process.Id /T /F | Out-Null
-            if ($LASTEXITCODE -ne 0 -and (Get-ManagedProcess $id)) {
-                Write-Warning ("{0} 未能关闭，请检查该进程。" -f $id)
-                continue
-            }
-            $stopped++
-        }
-        $stateFile = Join-Path $RuntimeDir ($id + '.json')
-        if (Test-Path -LiteralPath $stateFile) { Remove-Item -LiteralPath $stateFile }
-    }
-    Write-Host ("已关闭 {0} 个受管理的服务/日志窗口；外部手动启动的服务继续运行。" -f $stopped) -ForegroundColor Green
+function Stop-WorkbenchServices {
+    # Every shutdown entry uses the same project/process identity checks.
+    & (Join-Path $PSScriptRoot 'stop-workbench.ps1')
+}
+
+function Test-FullShutdownRequested {
+    if (-not (Test-Path -LiteralPath $StopRequest)) { return $false }
+    return (Get-Content -LiteralPath $StopRequest -Raw -Encoding UTF8).Trim() -eq 'shutdown'
 }
 
 function Open-LogWindow($Service) {
@@ -106,7 +94,7 @@ function Show-ComponentLog {
     $service = $services | Where-Object { $_.Id -eq $LogComponent } | Select-Object -First 1
     $Host.UI.RawUI.WindowTitle = "AIGC - $($service.Name)实时日志"
     Write-Host ("{0}实时日志 | {1}" -f $service.Name, $Root) -ForegroundColor Cyan
-    Write-Host '输入 q 并回车：关闭本入口管理的全部服务。关闭本日志窗口只关闭日志显示。'
+    Write-Host '输入 q 并回车：关闭本项目的全部服务和云连接。关闭本日志窗口只关闭日志显示。'
     Write-Host '------------------------------------------------------------'
     $readers = @{}
     $everManaged = $false
@@ -114,12 +102,13 @@ function Show-ComponentLog {
     $lastWorker = ''
     $lastHealth = ''
     $nextHealth = [DateTime]::MinValue
+    $fileStamps = @{}
     try {
         while (-not (Test-Path -LiteralPath $StopRequest)) {
             $inputCommand = Read-ConsoleCommand
             if ($inputCommand -in @('q', 'quit', 'exit')) {
                 Request-WorkbenchStop
-                if (-not (Get-ManagedProcess 'Controller')) { Stop-ManagedServices }
+                if (-not (Get-ManagedProcess 'Controller')) { Stop-WorkbenchServices }
                 break
             }
             $worker = Get-ManagedProcess $service.Id
@@ -147,7 +136,9 @@ function Show-ComponentLog {
                 foreach ($suffix in @('out', 'err')) {
                     $file = Join-Path $RuntimeDir ($service.Id + '.' + $suffix + '.log')
                     if (-not (Test-Path -LiteralPath $file)) { continue }
-                    if ($readers.ContainsKey($suffix) -and (Get-Item -LiteralPath $file).Length -lt $readers[$suffix].BaseStream.Position) {
+                    $fileInfo = Get-Item -LiteralPath $file
+                    $stamp = $fileInfo.CreationTimeUtc.Ticks.ToString()
+                    if ($readers.ContainsKey($suffix) -and ($fileInfo.Length -lt $readers[$suffix].BaseStream.Position -or $fileStamps[$suffix] -ne $stamp)) {
                         $readers[$suffix].Dispose()
                         $readers.Remove($suffix)
                     }
@@ -155,11 +146,12 @@ function Show-ComponentLog {
                         $stream = [IO.File]::Open($file, [IO.FileMode]::Open, [IO.FileAccess]::Read,
                             ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
                         $readers[$suffix] = New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8, $true)
+                        $fileStamps[$suffix] = $stamp
                     }
                     for ($lineCount = 0; $lineCount -lt 200; $lineCount++) {
                         $line = $readers[$suffix].ReadLine()
                         if ($null -eq $line) { break }
-                        Write-LiveLine $line
+                        if (-not (Test-SuccessfulPollingLine $line)) { Write-LiveLine $line }
                     }
                 }
             }
@@ -180,9 +172,7 @@ function Show-ComponentLog {
 
 if ($LogComponent) { Show-ComponentLog; exit 0 }
 if ($StopOnly) {
-    Request-WorkbenchStop
-    if (Get-ManagedProcess 'Controller') { Write-Host '已通知总控窗口一键关闭。' }
-    else { Stop-ManagedServices }
+    Stop-WorkbenchServices
     exit 0
 }
 
@@ -199,6 +189,10 @@ try {
         }
         Write-Host ('阶段二虚拟环境：' + (Test-Path -LiteralPath $PythonExe))
         Write-Host ('后端 JAR：' + (Test-Path -LiteralPath $Jar))
+        $buildStatus = Get-BackendBuildStatus -BackendPath $BackendDir -JarPath $Jar `
+            -StatePath (Join-Path $RuntimeDir 'Backend.build.json')
+        $buildMessage = if ($buildStatus.NeedsBuild) { $buildStatus.Reason + '；下次启动后端时会重新打包' } else { '与当前源码一致' }
+        Write-Host ('后端构建：' + $buildMessage)
         exit 0
     }
     $hash = [Security.Cryptography.SHA256]::Create()
@@ -208,6 +202,9 @@ try {
     try { $ownsMutex = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $ownsMutex = $true }
     if (-not $ownsMutex) { Write-Host '总控窗口已经打开，请使用已有窗口。'; exit 0 }
     New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
+    $logPolicy = Get-WorkbenchLogPolicy $Root
+    Invoke-WorkbenchLogMaintenance $logPolicy
+    $nextLogMaintenance = [DateTime]::UtcNow.AddSeconds($logPolicy.MaintenanceSeconds)
     if (Test-Path -LiteralPath $StopRequest) { Remove-Item -LiteralPath $StopRequest }
     Save-WindowState (Get-Process -Id $PID) 'Controller'
     Write-Host '阶段二、阶段三四会分别打开实时日志 PowerShell 窗口。'
@@ -217,6 +214,7 @@ try {
     if (-not (Get-Setting 'DB_PASSWORD')) { Write-Warning '未配置 DB_PASSWORD，请检查项目 .env。' }
     if (-not (Test-PortListening 3306)) { Write-Warning 'MySQL 3306 未监听，阶段三四完整模式需要 MySQL。' }
     $lastStatus = @{}
+    $lastReportedStates = @{}
     foreach ($service in $services) {
         $null = Handle-ControllerCommand
         if (Test-Path -LiteralPath $StopRequest) { break }
@@ -250,11 +248,9 @@ try {
                     elseif (Get-ManagedProcess $service.Id) { '启动中 / 健康检查未通过' }
                     elseif (Test-PortListening $service.Port) { '端口被占用，健康检查未通过，保留现有进程' }
                     else { '未运行，请查看对应日志' }
-                if ($lastStatus[$service.Id] -ne $status) {
-                    $color = if ($ready[$service.Id]) { 'Green' } else { 'Yellow' }
-                    Write-Host ("[{0}] {1}：{2}" -f (Get-Date -Format 'HH:mm:ss'), $service.Name, $status) -ForegroundColor $color
-                    $lastStatus[$service.Id] = $status
-                }
+                $connectionError = $script:ServiceConnectionErrors[$service.Id]
+                $lastStatus[$service.Id] = $status
+                Write-WorkbenchServiceStatus $service.Name $ready[$service.Id] $status $connectionError $lastReportedStates $logPolicy
             }
             if (-not $browserOpened -and $ready['Frontend'] -and $ready['Stage2'] -and $ready['Backend']) {
                 try { Start-Process 'http://127.0.0.1:5173' }
@@ -267,14 +263,21 @@ try {
             }
             $nextPoll = (Get-Date).AddSeconds(3)
         }
+        if ([DateTime]::UtcNow -ge $nextLogMaintenance) {
+            Invoke-WorkbenchLogMaintenance $logPolicy
+            $nextLogMaintenance = [DateTime]::UtcNow.AddSeconds($logPolicy.MaintenanceSeconds)
+        }
         Start-Sleep -Milliseconds 200
     }
 } catch {
     Write-Host ("总控错误：" + $_.Exception.Message) -ForegroundColor Red
 } finally {
     if ($ownsMutex) {
-        Request-WorkbenchStop
-        Stop-ManagedServices
+        # A separate one-click closer has already taken responsibility for shutdown.
+        if (-not (Test-FullShutdownRequested)) {
+            Request-WorkbenchStop
+            Stop-WorkbenchServices
+        }
         $controllerState = Join-Path $RuntimeDir 'Controller.json'
         if (Test-Path -LiteralPath $controllerState) { Remove-Item -LiteralPath $controllerState }
         $mutex.ReleaseMutex()

@@ -6,6 +6,7 @@ import { useTaskStore, taskFromDetail } from '@/stores/tasks'
 import { saveProjectContent, generateContentCopywriting, generateContentStoryboards } from '@/api/modules'
 import ExpandableTextarea from '@/components/ExpandableTextarea.vue'
 import GenerationInputs from '@/components/GenerationInputs.vue'
+import { normalizeContentPlan, formatContentTime } from '@/utils/contentPlan'
 
 const route = useRoute(), router = useRouter(), store = useTaskStore()
 const selectedId = ref(String(route.params.id || ''))
@@ -51,7 +52,7 @@ async function selectProject(id: string) {
 function body() {
   const plan = { ...(task.value?.contentPlan || {}) }
   for (const field of fields) plan[field.key] = field.key === 'key_elements' ? draft.key_elements.split('\n').map(s => s.trim()).filter(Boolean) : draft[field.key]
-  return { title: draft.title, originalRequirements: draft.originalRequirements, copywriting: draft.copywriting, contentPlan: plan }
+  return { title: draft.title, originalRequirements: draft.originalRequirements, copywriting: draft.copywriting, contentPlan: normalizeContentPlan(plan) }
 }
 function accept(id: string, detail: any) {
   const current = store.findTask(id)
@@ -105,12 +106,14 @@ function download(kind: 'txt' | 'json') {
       <p v-if="!task" class="sub">暂无可编辑项目，请先在生成配置创建项目，可选择“仅生成文案与分镜”。</p>
       <template v-else>
         <div class="content-actions"><el-button type="primary" :disabled="busy || loadedId !== task.id" :loading="saving" @click="save()">保存修改</el-button><el-button :disabled="saving || generating" @click="router.push(`/storyboard/${task.id}`)">进入分镜工作台</el-button><span class="save-state" role="status">{{ generating ? '正在生成，请稍候…' : loadedId !== task.id ? '正在加载…' : ['running', 'pending'].includes(task.status) ? '视频正在生成，完成后可编辑' : dirty ? '有未保存的编辑' : '内容已保存' }}</span></div>
-        <el-alert v-if="task.contentNeedsStoryboard" class="content-notice" type="info" :closable="false" title="策划已更新，当前分镜尚未更新" description="检查文案后点击“生成分镜”，再进入工作台查看。" />
+        <div class="content-times"><span>最近保存：{{ formatContentTime(task.contentSavedAt) }}</span><span>文案生成：{{ formatContentTime(task.contentGeneratedAt) }}</span><span>分镜生成：{{ formatContentTime(task.storyboardGeneratedAt) }}</span></div>
+        <el-alert v-if="task.contentNeedsStoryboard" class="content-notice" type="info" :closable="false" title="策划或文案已更新，当前分镜尚未更新" description="检查文案后点击“生成分镜”，再进入工作台查看。更新成片不会重新生成策划。" />
       </template>
     </section>
     <el-form v-if="task && loadedId === task.id" label-position="top" :disabled="busy">
       <section class="band"><div class="section-heading"><div><h3>创作方向</h3><p class="sub">填写方向后，可让系统生成完整文案。</p></div><el-button :disabled="busy" @click="generate('copywriting')">生成文案</el-button></div><el-form-item label="项目标题"><el-input v-model="draft.title" maxlength="200" show-word-limit /></el-form-item><el-form-item label="原始创作要求"><ExpandableTextarea v-model="draft.originalRequirements" label="创作要求" :min-rows="3" :max-rows="8" maxlength="5000" :disabled="busy" /></el-form-item>
         <div class="plan-edit-grid"><el-form-item v-for="field in fields" :key="field.key" :label="field.label"><ExpandableTextarea v-model="draft[field.key]" :label="field.label" :min-rows="3" :max-rows="8" :disabled="busy" /></el-form-item></div>
+        <p class="sub">策划全部留空时，生成文案或分镜会自动补全创作方向。只保存修改不会调用生成服务。</p>
       </section>
       <section class="band"><div class="section-heading"><div><h3>完整宣传文案</h3><p class="sub">确认文案后生成分镜，再去工作台编辑镜头。</p></div><el-button type="primary" :disabled="busy || !draft.copywriting.trim()" @click="generate('storyboard')">生成分镜</el-button></div><ExpandableTextarea v-model="draft.copywriting" label="完整宣传文案" :min-rows="10" :max-rows="22" maxlength="20000" :disabled="busy" /><p class="sub">保存修改会保留现有分镜。可用 /shot/ 分隔建议的镜头段落。</p><div class="content-actions"><el-button @click="download('txt')">导出文案 TXT</el-button><el-button @click="download('json')">导出策划 JSON</el-button></div></section>
     </el-form>
@@ -123,6 +126,7 @@ function download(kind: 'txt' | 'json') {
 .content-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; } .content-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .save-state { align-self: center; color: var(--muted); font-size: 13px; }
 .content-notice { margin-top: 16px; }
+.content-times { display: flex; flex-wrap: wrap; gap: 8px 24px; color: var(--muted); font-size: 13px; margin-top: 16px; }
 .section-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 16px; }
 .section-heading h3 { margin: 0; }
 .section-heading .sub { margin: 8px 0 0; }

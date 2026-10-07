@@ -284,11 +284,17 @@ public class WorkbenchProjectService {
                     blankToEmpty(project.getDuration()),
                     blankToEmpty(project.getCustomMaterials()), VideoOutputSettings.from(project).aspectRatio(),
                     VoiceLanguage.forProject(project));
+            String generatedPlan = mergeGeneratedContentPlan(project, response.getContentPlan(), useSavedContent);
             generated = toStoryboards(project, response);
-            project.setTitle(response.getTitle());
-            project.setDescription(response.getCopywriting());
-            project.setContentPlanJson(response.getContentPlan() == null || response.getContentPlan().isNull()
-                    ? null : response.getContentPlan().toString());
+            if (!useSavedContent) {
+                project.setTitle(response.getTitle());
+                project.setDescription(response.getCopywriting());
+            }
+            project.setContentPlanJson(generatedPlan);
+            LocalDateTime generatedAt = LocalDateTime.now();
+            project.setContentSavedAt(generatedAt);
+            if (!useSavedContent) project.setContentGeneratedAt(generatedAt);
+            project.setStoryboardGeneratedAt(generatedAt);
             project.setStage2ArchiveId(generationArchive == null ? null : trace.id());
             project.setContentArchiveId(generationArchive == null ? null : trace.id());
             project.setContentNeedsStoryboard(false);
@@ -312,7 +318,10 @@ public class WorkbenchProjectService {
             project.setTitle(buildTitle(project));
             project.setDescription(buildDemoDescription(project));
             project.setRagSourcesJson("[]");
-            project.setContentPlanJson(null);
+            // 演示回退没有新的策划，保留已有有效内容。
+            project.setContentSavedAt(LocalDateTime.now());
+            project.setStoryboardGeneratedAt(LocalDateTime.now());
+            project.setContentNeedsStoryboard(false);
             project.setStage2ArchiveId(null);
         }
 
@@ -376,8 +385,8 @@ public class WorkbenchProjectService {
         if ("storyboard".equals(mode) && blankToEmpty(project.getDescription()).isBlank())
             throw new IllegalArgumentException("请先填写或生成完整文案");
         var json = new com.fasterxml.jackson.databind.ObjectMapper();
-        var plan = project.getContentPlanJson() == null ? null : json.readTree(project.getContentPlanJson());
-        if (plan != null && plan.isObject() && plan.isEmpty()) plan = null;
+        var plan = normalizedContentPlan(project.getContentPlanJson() == null ? null : json.readTree(project.getContentPlanJson()));
+        if (plan.isEmpty()) plan = null;
         GenerateResponseDto response = wenlvAIProvider.generateFullStoryboard(project.getCity(), blankToEmpty(project.getScenicSpot()),
                 WorkbenchThemePolicy.requireGeneratable(project.getTheme()), blankToEmpty(project.getTargetAudience()),
                 blankToEmpty(project.getVideoStyle()), blankToEmpty(project.getDuration()), blankToEmpty(project.getCustomMaterials()),
@@ -386,6 +395,44 @@ public class WorkbenchProjectService {
         if (response == null || !mode.equals(response.getGenerationMode()))
             throw new IllegalArgumentException("阶段二尚未支持按已保存内容生成，请更新并重启阶段二");
         return response;
+    }
+
+    private static final List<String> CONTENT_PLAN_FIELDS = List.of(
+            "core_angle", "emotional_tone", "key_elements", "narrative_rhythm", "style_notes");
+
+    private boolean hasPlanValue(com.fasterxml.jackson.databind.JsonNode value) {
+        if (value == null || value.isNull()) return false;
+        if (value.isTextual()) return !value.asText().isBlank();
+        if (value.isArray() || value.isObject()) {
+            for (var child : value) if (hasPlanValue(child)) return true;
+            return false;
+        }
+        return true;
+    }
+
+    private com.fasterxml.jackson.databind.node.ObjectNode normalizedContentPlan(com.fasterxml.jackson.databind.JsonNode plan) {
+        var normalized = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+        if (plan == null || plan.isNull()) return normalized;
+        if (!plan.isObject()) throw new IllegalArgumentException("内容策划必须为对象");
+        boolean meaningful = CONTENT_PLAN_FIELDS.stream().anyMatch(key -> hasPlanValue(plan.get(key)));
+        if (!meaningful) return normalized;
+        plan.fields().forEachRemaining(entry -> {
+            if (hasPlanValue(entry.getValue())) normalized.set(entry.getKey(), entry.getValue().deepCopy());
+        });
+        return normalized;
+    }
+
+    private String mergeGeneratedContentPlan(Project project, com.fasterxml.jackson.databind.JsonNode generated,
+                                            boolean requirePlan) throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var previous = normalizedContentPlan(project.getContentPlanJson() == null ? null : json.readTree(project.getContentPlanJson()));
+        var merged = previous.deepCopy();
+        var incoming = normalizedContentPlan(generated);
+        incoming.fields().forEachRemaining(entry -> merged.set(entry.getKey(), entry.getValue().deepCopy()));
+        if (requirePlan && merged.isEmpty())
+            throw new IllegalArgumentException("阶段二未返回有效内容策划，原有文案与分镜已保留，请重试");
+        safetyService.requireSafe("生成内容策划", merged.toString(), false);
+        return merged.toString();
     }
 
     @Transactional
@@ -403,19 +450,27 @@ public class WorkbenchProjectService {
                 throw new IllegalArgumentException("核心元素需为文本列表");
         }
         String planJson;
-        try { planJson = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(plan == null ? Map.of() : plan); }
+        boolean planChanged;
+        try {
+            var json = new com.fasterxml.jackson.databind.ObjectMapper();
+            var normalized = normalizedContentPlan(json.valueToTree(plan));
+            planJson = normalized.toString();
+            var previous = normalizedContentPlan(project.getContentPlanJson() == null ? null : json.readTree(project.getContentPlanJson()));
+            planChanged = !normalized.equals(previous);
+        }
         catch (Exception e) { throw new IllegalArgumentException("内容策划格式无效", e); }
         if (planJson.length() > 20000) throw new IllegalArgumentException("内容策划过长");
         safetyService.requireSafe("项目标题", title, false); safetyService.requireSafe("内容策划", planJson, false);
         safetyService.requireSafe("完整文案", copywriting, false); safetyService.requireSafe("创作要求", requirements, false);
         boolean changed = !java.util.Objects.equals(title.trim(), project.getTitle())
-                || !java.util.Objects.equals(planJson, project.getContentPlanJson())
+                || planChanged
                 || !java.util.Objects.equals(copywriting, blankToEmpty(project.getDescription()))
                 || !java.util.Objects.equals(requirements, blankToEmpty(project.getCustomMaterials()));
         project.setTitle(title.trim()); project.setContentPlanJson(planJson);
         project.setDescription(copywriting); project.setCustomMaterials(requirements);
         if (changed) project.setContentNeedsStoryboard(true);
-        project.setUpdatedAt(LocalDateTime.now());
+        project.setContentSavedAt(LocalDateTime.now());
+        project.setUpdatedAt(project.getContentSavedAt());
         return projectRepository.save(project);
     }
 
@@ -433,12 +488,16 @@ public class WorkbenchProjectService {
             if (response.getCopywriting() == null || response.getCopywriting().isBlank()) throw new IllegalArgumentException("阶段二未返回文案");
             safetyService.requireSafe("生成文案", response.getCopywriting(), false);
             safetyService.requireSafe("生成标题", response.getTitle(), false);
+            String generatedPlan = mergeGeneratedContentPlan(project, response.getContentPlan(), true);
             project.setTitle(response.getTitle()); project.setDescription(response.getCopywriting());
-            project.setContentPlanJson(response.getContentPlan() == null ? null : response.getContentPlan().toString());
+            project.setContentPlanJson(generatedPlan);
             project.setRagSourcesJson(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(
                     response.getRagSources() == null ? List.of() : response.getRagSources()));
             project.setContentArchiveId(generationArchive == null ? null : trace.id());
-            project.setContentNeedsStoryboard(true); project.setUpdatedAt(LocalDateTime.now());
+            project.setContentNeedsStoryboard(true);
+            project.setContentSavedAt(LocalDateTime.now());
+            project.setContentGeneratedAt(project.getContentSavedAt());
+            project.setUpdatedAt(project.getContentSavedAt());
             projectRepository.save(project); trace.complete(null);
             return project;
         } catch (Exception e) { throw new RuntimeException("按当前策划生成文案失败：" + e.getMessage(), e); }
@@ -553,10 +612,6 @@ public class WorkbenchProjectService {
         if (!removed.isEmpty()) {
             storyboardRepository.deleteAll(removed);
         }
-        project.setDescription(result.stream()
-                .map(Storyboard::getCopywriting)
-                .filter(value -> value != null && !value.isBlank())
-                .collect(java.util.stream.Collectors.joining("\n")));
         if (contentChanged && Boolean.TRUE.equals(project.getResultVideoReady())) {
             project.setRenderOutdated(true);
         }
@@ -610,12 +665,6 @@ public class WorkbenchProjectService {
         shot = storyboardRepository.save(shot);
         if (shot.getProject() != null) {
             Project project = shot.getProject();
-            if (!Objects.equals(before.copywriting(), shot.getCopywriting())) {
-                project.setDescription(storyboardRepository.findByProjectIdOrderBySceneNo(project.getId())
-                        .stream().map(Storyboard::getCopywriting)
-                        .filter(value -> value != null && !value.isBlank())
-                        .collect(java.util.stream.Collectors.joining("\n")));
-            }
             if (changed && Boolean.TRUE.equals(project.getResultVideoReady())) {
                 project.setRenderOutdated(true);
             }
@@ -1121,6 +1170,9 @@ public class WorkbenchProjectService {
         var technical = VideoGenerationSettings.from(project);
         item.put("videoFps", technical.fps()); item.put("videoSteps", technical.steps()); item.put("videoSeed", technical.seed());
         item.put("contentNeedsStoryboard", Boolean.TRUE.equals(project.getContentNeedsStoryboard()));
+        item.put("contentSavedAt", project.getContentSavedAt());
+        item.put("contentGeneratedAt", project.getContentGeneratedAt());
+        item.put("storyboardGeneratedAt", project.getStoryboardGeneratedAt());
         item.put("outputWidth", output.width());
         item.put("outputHeight", output.height());
         item.put("duration", project.getDuration());

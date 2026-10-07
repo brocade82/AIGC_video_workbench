@@ -125,8 +125,9 @@ public class WorkbenchAssetController {
             @RequestParam(required = false) String type,
             @RequestParam(required = false) String license,
             @RequestParam(defaultValue = "false") boolean recent,
-            @RequestParam(required = false) String origin) {
-        var result = catalogService.catalog(page, size, type, license, recent, origin);
+            @RequestParam(required = false) String origin,
+            @RequestParam(name = "q", required = false) String query) {
+        var result = catalogService.catalog(page, size, type, license, recent, origin, query);
         if (vectors != null) {
             @SuppressWarnings("unchecked") var entries = (List<Map<String, Object>>) result.get("items");
             for (var entry : entries) {

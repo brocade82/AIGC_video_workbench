@@ -62,6 +62,16 @@ class VideoDbMusicPromptServiceTest {
         assertFalse(prompt.matches("(?s).*[\\p{IsHan}].*")); assertEquals(0, calls.get());
     }
 
+    @Test void fullFilmTimelineIsSentAsOneBriefWithAPlatformLengthBudget() throws Exception {
+        response = "{\"choices\":[{\"message\":{\"content\":\"A continuous 30-second instrumental piece: gentle guzheng from 0-10 seconds, growing strings from 10-25 seconds, then a warm piano ending.\"}}]}";
+        String source = "全片连贯配乐；目标 30 秒。1（0–10秒）：古筝，情绪：宁静；2（10–25秒）：弦乐渐强；3（25–30秒）：钢琴，情绪：温暖";
+        String prompt = service.prepare(source);
+        assertTrue(prompt.contains("0-10 seconds")); assertTrue(prompt.contains("10-25 seconds"));
+        assertTrue(prompt.contains("piano ending")); assertTrue(prompt.length() < 2000);
+        assertEquals(source, submitted.path("messages").get(1).path("content").asText());
+        assertEquals(1, calls.get());
+    }
+
     @Test void failedTranslationDoesNotReturnGenericMusicOrExposeKeysAndCanBeRetried() throws Exception {
         status = 401; response = "{\"message\":\"music-key translation-key\"}";
         IOException failure = assertThrows(IOException.class, () -> service.prepare("古筝泛音"));

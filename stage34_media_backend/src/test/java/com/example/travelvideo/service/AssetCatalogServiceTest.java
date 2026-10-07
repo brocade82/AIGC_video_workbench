@@ -45,6 +45,52 @@ class AssetCatalogServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void keywordSearchUsesEntireCatalogBeforePaginationAndKeepsGlobalCounts() throws Exception {
+        Path rag = Files.createDirectories(root.resolve("rag/scenic/西湖"));
+        for (int i = 0; i < 120; i++) Files.writeString(rag.resolve("朝霞_" + i + ".jpg"), "fixture");
+        Files.writeString(rag.resolve("特殊晚霞.jpg"), "fixture");
+        AssetRepository assets = mock(AssetRepository.class);
+        AssetUsageRepository usage = mock(AssetUsageRepository.class);
+        when(assets.findAll()).thenReturn(List.of());
+        when(usage.findAll()).thenReturn(List.of());
+        var service = new AssetCatalogService(assets, usage, new RagAssetLibraryService(root.resolve("rag").toString()));
+
+        var found = service.catalog(0, 24, "image", "UNREVIEWED", false, "REAL", " 西湖 晚霞 ");
+        assertEquals(1, found.get("total"));
+        assertEquals("特殊晚霞.jpg", ((List<Map<String, Object>>) found.get("items")).get(0).get("name"));
+        assertEquals(121L, ((Map<String, Long>) found.get("counts")).get("image"));
+        var second = service.catalog(1, 24, "image", "", false, "REAL", "朝霞");
+        assertEquals(120, second.get("total"));
+        assertEquals(24, ((List<?>) second.get("items")).size());
+        assertEquals(121, service.catalog(0, 24, "image", "", false, "", "　 ").get("total"));
+        assertEquals(0, service.catalog(0, 24, "image", "", false, "", "[not-a-regex]").get("total"));
+        assertThrows(IllegalArgumentException.class, () -> service.catalog(0, 24, "", "", false, "", "x".repeat(201)));
+    }
+
+    @Test
+    void keywordSearchMatchesNamesDescriptionsSourcesAndSavedAiPromptsWithFilters() {
+        Asset real = imageAsset(1L, "PENDING"); real.setName("West Lake.JPG"); real.setImageOrigin("REAL");
+        real.setDescription("杭州西湖朝霞"); real.setSource("浙江文旅官方素材");
+        real.setUploadedAt(LocalDateTime.now());
+        Asset ai = imageAsset(2L, "AUTHORIZED"); ai.setName("AI 图片 2-1.png"); ai.setImageOrigin("AI");
+        ai.setDescription("Nanxun Ancient Town, warm sunset，西湖灵感"); ai.setProof("reviewed-proof");
+        Asset unknown = imageAsset(3L, "PENDING"); unknown.setDescription("西湖照片");
+        AssetRepository assets = mock(AssetRepository.class);
+        AssetUsageRepository usage = mock(AssetUsageRepository.class);
+        when(assets.findAll()).thenReturn(List.of(real, ai, unknown)); when(usage.findAll()).thenReturn(List.of());
+        var service = new AssetCatalogService(assets, usage, new RagAssetLibraryService(root.resolve("rag").toString()));
+
+        assertEquals(1, service.catalog(0, 24, "image", "", false, "", "ＷＥＳＴ　ｌａｋｅ").get("total"));
+        assertEquals(1, service.catalog(0, 24, "image", "", false, "", "朝霞 官方").get("total"));
+        assertEquals(1, service.catalog(0, 24, "image", "REVIEWED", false, "AI", "NANXUN sunset").get("total"));
+        assertEquals(0, service.catalog(0, 24, "image", "", false, "REAL", "Nanxun").get("total"));
+        assertEquals(1, service.catalog(0, 24, "image", "", true, "", "西湖").get("total"));
+        assertEquals(1, service.catalog(0, 24, "image", "UNREVIEWED", false, "UNKNOWN", "西湖").get("total"));
+        assertEquals(0, service.catalog(0, 24, "audio", "", false, "", "西湖").get("total"));
+    }
+
+    @Test
     void unreviewedFilterIncludesRagPendingAndLegacyButExcludesReviewedAndBlocked() throws Exception {
         Path rag = Files.createDirectories(root.resolve("rag"));
         Files.writeString(rag.resolve("local.png"), "rag");

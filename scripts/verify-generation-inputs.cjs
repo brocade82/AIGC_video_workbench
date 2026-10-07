@@ -81,11 +81,14 @@ async function fulfill(event) {
   const p = url.pathname;
   if (contentCheck && event.request.method === 'PUT' && p.endsWith('/content')) {
     const body = JSON.parse(event.request.postData); project.title = body.title; project.description = body.copywriting;
-    project.customMaterials = body.originalRequirements; project.contentPlan = body.contentPlan; project.contentNeedsStoryboard = true; data = project;
+    project.customMaterials = body.originalRequirements; project.contentPlan = body.contentPlan; project.contentNeedsStoryboard = true;
+    project.contentSavedAt = '2026-10-06T12:05:00'; data = project;
   } else if (contentCheck && event.request.method === 'POST' && p.endsWith('/content/copywriting')) {
-    project.description = '模拟生成：家庭黄昏慢游。'; project.contentNeedsStoryboard = true; data = project;
+    project.description = '模拟生成：家庭黄昏慢游。'; project.contentNeedsStoryboard = true;
+    project.contentSavedAt = project.contentGeneratedAt = '2026-10-06T12:06:00'; data = project;
   } else if (contentCheck && event.request.method === 'POST' && p.endsWith('/content/storyboard')) {
-    project.storyboards[0].generationPrompt = 'NEW saved-content storyboard'; project.contentNeedsStoryboard = false; data = project;
+    project.storyboards[0].generationPrompt = 'NEW saved-content storyboard'; project.contentNeedsStoryboard = false;
+    project.contentSavedAt = project.storyboardGeneratedAt = '2026-10-06T12:07:00'; data = project;
   } else if (contentCheck && event.request.method === 'PUT' && p.endsWith('/video-settings')) {
     Object.assign(project, JSON.parse(event.request.postData)); data = project;
   } else if (p.endsWith('/system/status')) data = { status: 'ok', ffmpegAvailable: true, textEngineOnline: true };
@@ -173,7 +176,7 @@ async function main() {
   legacy = true;
   await evaluate(`document.documentElement.dataset.reloadCheck = 'pending'`);
   await rpc('Page.reload');
-  await until(`!document.documentElement.dataset.reloadCheck && document.querySelector('.content-plan')?.textContent.includes('暂无策划摘要')`, 'Legacy page failed to load');
+  await until(`!document.documentElement.dataset.reloadCheck && document.querySelector('.content-plan')?.textContent.includes('尚未保存有效策划')`, 'Legacy page failed to load');
   await evaluate(`document.querySelector('.content-plan > summary').click()`);
   await until(`document.body.innerText.includes('暂无策划摘要')`, 'Legacy missing-plan label missing');
   await clickText('.generation-inputs > summary', '当前镜头实际生成输入');
@@ -225,7 +228,8 @@ async function verifyContent() {
   await setInput('#copy-check', '用户保存的完整文案/shot/黄昏湖畔');
   await until(`document.body.innerText.includes('有未保存的编辑')`, 'Dirty state missing');
   await clickText('.content-actions button','保存修改');
-  await until(`document.body.innerText.includes('策划已更新，当前分镜尚未更新') && !document.body.innerText.includes('有未保存的编辑')`, 'Saved content not reflected');
+  await until(`document.body.innerText.includes('策划或文案已更新，当前分镜尚未更新') && !document.body.innerText.includes('有未保存的编辑')`, 'Saved content not reflected');
+  assert(await evaluate(`document.querySelector('.content-times')?.innerText.includes('2026-10-06 12:05')`), 'Content save time missing');
   assert.equal(project.contentPlan.core_angle,'家庭黄昏慢游');
   assert.equal(project.description,'用户保存的完整文案/shot/黄昏湖畔');
   assert.equal(project.storyboards[0].generationPrompt,'SAVED original prompt');
@@ -233,11 +237,13 @@ async function verifyContent() {
   await until(`document.querySelector('.el-message-box')?.innerText.includes('生成完整文案')`,'Copy confirmation missing');
   await clickText('.el-message-box button','确认生成');
   await until(`document.querySelector('#copy-check')?.value === '模拟生成：家庭黄昏慢游。'`,'Generated copy did not load');
+  assert(await evaluate(`document.querySelector('.content-times')?.innerText.includes('2026-10-06 12:06')`), 'Copy generation time missing');
   assert.equal(project.storyboards[0].generationPrompt,'SAVED original prompt');
   await clickText('.content-page button','生成分镜');
   await until(`document.querySelector('.el-message-box')?.innerText.includes('覆盖镜头编辑')`,'Storyboard confirmation missing');
   await clickText('.el-message-box button','确认生成');
-  await until(`!document.body.innerText.includes('策划已更新，当前分镜尚未更新') && !document.body.innerText.includes('正在生成，请稍候')`,'Storyboard generation failed');
+  await until(`!document.body.innerText.includes('策划或文案已更新，当前分镜尚未更新') && !document.body.innerText.includes('正在生成，请稍候')`,'Storyboard generation failed');
+  assert(await evaluate(`document.querySelector('.content-times')?.innerText.includes('2026-10-06 12:07')`), 'Storyboard generation time missing');
   assert.equal(project.storyboards[0].generationPrompt,'NEW saved-content storyboard');
   await clickText('.content-actions button','导出文案 TXT');
   await clickText('.content-actions button','导出策划 JSON');
@@ -273,6 +279,19 @@ async function verifyContent() {
   await until(`document.querySelector('.video-settings summary').innerText.includes('30 FPS · 28 步 · 种子 123')`,'Technical settings did not persist');
   assert.equal(project.videoFps,30); assert.equal(project.videoSteps,28); assert.equal(project.videoSeed,123);
   await evaluate(`document.querySelector('.video-settings').scrollIntoView()`); await imageCheck('technical-settings');
+  await evaluate(`document.querySelector('.content-plan > summary').click()`);
+  assert(await evaluate(`document.querySelector('.content-plan .content-times')?.innerText.includes('2026-10-06 12:07')`), 'Workbench time not synchronized');
+  project.contentPlan = { core_angle: '', emotional_tone: '', key_elements: [], narrative_rhythm: '', style_notes: '' };
+  project.contentSavedAt = project.contentGeneratedAt = project.storyboardGeneratedAt = null;
+  await rpc('Page.reload');
+  await until(`document.querySelector('.content-plan')?.textContent.includes('尚未保存有效策划')`, 'Empty legacy plan still appears as provided');
+  await evaluate(`document.querySelector('.content-plan > summary').click()`);
+  assert(await evaluate(`!document.querySelector('.content-plan dl') && document.querySelector('.content-plan .content-times')?.innerText.includes('暂无记录')`), 'Empty plan or legacy timestamps are misleading');
+  await clickText('.toolbar button', '策划与文案');
+  await until(`document.querySelector('.content-page .plan-edit-grid textarea')?.value === ''`, 'Empty plan editor did not load');
+  await clickText('.content-actions button', '保存修改');
+  await until(`document.querySelector('.content-page .content-times')?.innerText.includes('2026-10-06 12:05') && document.querySelector('.save-state')?.textContent === '内容已保存'`, 'Empty plan did not save');
+  assert.deepEqual(project.contentPlan, {}, 'Blank fields must be submitted as an empty plan');
   assert.equal(errors.length,0,JSON.stringify(errors));
   assert(apiRequests.every(r=>r.startsWith('GET ') || r.startsWith('OPTIONS ') || /^PUT .*\/(content|video-settings)$/.test(r) || /^POST .*\/content\/(copywriting|storyboard)$/.test(r)),'Unexpected API mutation');
   console.log(JSON.stringify({passed:true,checks:['expanded text editor','content persistence','copy without shot replacement','saved content storyboard','TXT/JSON exports','desktop/mobile layout','technical settings save'],apiRequests:apiRequests.length}));

@@ -24,6 +24,9 @@ const pageSize = 40
 const origin = computed(() => ['REAL', 'AI', 'UNKNOWN'].includes(activeTab.value) ? activeTab.value as ImageOrigin : '')
 const vectorAvailable = ref(false)
 const searchQuery = ref('')
+const searchKind = ref<'keyword' | 'semantic'>('keyword')
+const keywordQuery = ref('')
+const canSemanticSearch = computed(() => vectorAvailable.value && origin.value !== 'UNKNOWN' && activeTab.value !== 'recent')
 const searching = ref(false)
 const semanticMode = ref(false)
 const semanticAssets = ref<AssetItem[]>([])
@@ -39,10 +42,11 @@ async function refresh() {
   await assetStore.loadAssets({
     page: page.value - 1,
     size: pageSize,
-    type: origin.value ? 'image' : typeFilter.value,
+    type: origin.value || searchKind.value === 'semantic' ? 'image' : typeFilter.value,
     origin: origin.value,
     license: licenseFilter.value,
-    recent: activeTab.value === 'recent'
+    recent: activeTab.value === 'recent',
+    q: keywordQuery.value || undefined
   })
   if (semanticMode.value) await semanticSearch()
 }
@@ -61,6 +65,34 @@ async function semanticSearch() {
   } finally { if (version === searchVersion) searching.value = false }
 }
 function resetSearch() { searchVersion++; semanticMode.value = false; searching.value = false; searchError.value = ''; semanticAssets.value = [] }
+
+async function refreshFromFirstPage() {
+  if (page.value !== 1) page.value = 1
+  else await refresh()
+}
+async function search() {
+  if (searchKind.value === 'semantic') {
+    if (!searchQuery.value.trim()) { await clearSearch(); return }
+    await semanticSearch()
+    return
+  }
+  resetSearch()
+  keywordQuery.value = searchQuery.value.trim()
+  await refreshFromFirstPage()
+}
+async function clearSearch() {
+  searchQuery.value = ''
+  keywordQuery.value = ''
+  resetSearch()
+  await refreshFromFirstPage()
+}
+async function changeSearchKind() {
+  keywordQuery.value = ''
+  if (searchKind.value === 'semantic') typeFilter.value = ''
+  if (searchKind.value === 'keyword') searchQuery.value = searchQuery.value.slice(0, 200)
+  resetSearch()
+  await refreshFromFirstPage()
+}
 
 async function buildIndex() {
   indexing.value = true
@@ -84,9 +116,13 @@ async function retryIndex(asset: AssetItem) {
 }
 
 watch([activeTab, typeFilter, licenseFilter], () => {
-  if (activeTab.value === 'recent' || origin.value === 'UNKNOWN') resetSearch()
-  page.value = 1
-  void refresh()
+  if (!canSemanticSearch.value && searchKind.value === 'semantic') {
+    searchKind.value = 'keyword'
+    keywordQuery.value = searchQuery.value.trim().slice(0, 200)
+    searchQuery.value = keywordQuery.value
+    resetSearch()
+  }
+  void refreshFromFirstPage()
 })
 watch(page, () => void refresh())
 void refresh()
@@ -98,6 +134,8 @@ async function handleFileChange(file: { name: string; raw?: File }) {
   if (!raw) return
   try {
     const result = await assetStore.uploadAsset(raw, sourceInput.value, uploadOrigin.value, description.value, sourceUrl.value)
+    searchQuery.value = ''
+    keywordQuery.value = ''
     resetSearch()
     activeTab.value = 'recent'
     typeFilter.value = ''
@@ -183,7 +221,7 @@ function typeIcon(type: AssetType) {
       <div class="band-title">
         <div>
           <h2>素材库</h2>
-          <p class="sub">{{ semanticMode ? `语义检索找到 ${displayAssets.length} 张图片` : `当前筛选共 ${assetStore.total} 个素材` }}；实拍与 AI 图片独立保存和索引</p>
+          <p class="sub">{{ semanticMode ? `语义检索找到 ${displayAssets.length} 张图片` : keywordQuery ? `关键词搜索共 ${assetStore.total} 个素材` : `当前筛选共 ${assetStore.total} 个素材` }}；实拍与 AI 图片独立保存和索引</p>
         </div>
         <div class="toolbar">
           <button type="button" class="library-tab" :class="{ active: activeTab === 'all' }" @click="activeTab = 'all'">全部</button>
@@ -191,7 +229,7 @@ function typeIcon(type: AssetType) {
           <button type="button" class="library-tab" :class="{ active: activeTab === 'AI' }" @click="activeTab = 'AI'">AI 图片</button>
           <button type="button" class="library-tab" :class="{ active: activeTab === 'UNKNOWN' }" @click="activeTab = 'UNKNOWN'">待确认</button>
           <button type="button" class="library-tab" :class="{ active: activeTab === 'recent' }" @click="activeTab = 'recent'">最近</button>
-          <el-select v-model="typeFilter" placeholder="全部类型" clearable class="filter-select" :disabled="!!origin || semanticMode">
+          <el-select v-model="typeFilter" placeholder="全部类型" clearable class="filter-select" :disabled="!!origin || searchKind === 'semantic'">
             <el-option label="图片" value="image" />
             <el-option label="音频" value="audio" />
             <el-option label="视频" value="video" />
@@ -204,20 +242,26 @@ function typeIcon(type: AssetType) {
         </div>
       </div>
       <div class="search-row">
-        <el-input v-model="searchQuery" maxlength="2000" :disabled="!vectorAvailable || origin === 'UNKNOWN' || activeTab === 'recent'" placeholder="按图片描述进行语义检索" clearable @keyup.enter="semanticSearch" @clear="resetSearch" />
-        <el-button :disabled="!vectorAvailable || !searchQuery.trim() || origin === 'UNKNOWN' || activeTab === 'recent'" :loading="searching" @click="semanticSearch">检索</el-button>
-        <el-button v-if="semanticMode" @click="resetSearch">返回素材列表</el-button>
+        <el-select v-if="vectorAvailable" v-model="searchKind" class="search-kind" aria-label="素材搜索方式" @change="changeSearchKind">
+          <el-option label="关键词搜索" value="keyword" />
+          <el-option label="语义检索" value="semantic" :disabled="!canSemanticSearch" />
+        </el-select>
+        <el-input v-model="searchQuery" :maxlength="searchKind === 'keyword' ? 200 : 2000" aria-label="搜索素材"
+          :placeholder="searchKind === 'keyword' ? '搜索名称、描述、来源或 AI 提示词' : '按图片描述进行语义检索'"
+          clearable @keyup.enter="search" @clear="clearSearch" />
+        <el-button :disabled="searchKind === 'semantic' && (!canSemanticSearch || !searchQuery.trim())" :loading="searching || assetStore.loading" @click="search">搜索</el-button>
+        <el-button v-if="semanticMode" @click="clearSearch">返回素材列表</el-button>
         <el-button :disabled="!vectorAvailable || origin === 'UNKNOWN'" :loading="indexing" @click="buildIndex">补建{{ origin === 'REAL' ? '实拍' : origin === 'AI' ? 'AI' : '全部' }}索引</el-button>
         <el-button type="primary" plain @click="router.push('/images')">AI 图片生成</el-button>
       </div>
-      <p v-if="!vectorAvailable" class="muted">向量化服务尚未启用；图片会先保存，配置后可分别补建索引。</p>
+      <p v-if="!vectorAvailable" class="muted">可直接按关键词搜索；语义检索需配置向量化服务。</p>
       <p v-if="indexMessage" class="muted">{{ indexMessage }}</p>
       <div v-if="searchError" class="empty-tip">{{ searchError }} <el-button link @click="semanticSearch">重试</el-button></div>
       <div v-else-if="assetStore.error" class="empty-tip">
         {{ assetStore.error }} <el-button link type="primary" @click="refresh">重试</el-button>
       </div>
       <div v-else-if="assetStore.loading || searching" class="empty-tip">正在加载素材…</div>
-      <div v-else-if="!displayAssets.length" class="empty-tip">{{ semanticMode ? '该分区没有匹配的已索引图片，可先补建索引' : activeTab === 'recent' ? '还没有最近上传或使用的素材' : '暂无素材' }}</div>
+      <div v-else-if="!displayAssets.length" class="empty-tip">{{ semanticMode ? '该分区没有匹配的已索引图片，可先补建索引' : keywordQuery ? '未找到匹配素材，请换个关键词或调整筛选条件' : activeTab === 'recent' ? '还没有最近上传或使用的素材' : '暂无素材' }}</div>
       <div v-else class="asset-grid">
         <div v-for="asset in displayAssets" :key="asset.id" class="asset-item">
           <div class="asset-preview">
@@ -412,6 +456,7 @@ function typeIcon(type: AssetType) {
 }
 .search-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .search-row .el-input { flex: 1; min-width: 220px; }
+.search-kind { width: 130px; }
 .partition-counts { color: var(--muted); margin: 0 0 16px; }
 .toolbar { flex-wrap: wrap; }
 </style>

@@ -187,6 +187,7 @@ export async function fetchAssets() {
 }
 
 export interface AssetCatalogQuery {
+  q?: string
   origin?: 'REAL' | 'AI' | 'UNKNOWN' | ''
   page?: number
   size?: number

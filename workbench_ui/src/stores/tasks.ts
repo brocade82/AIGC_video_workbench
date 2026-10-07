@@ -109,6 +109,9 @@ function taskFromProject(project: any): GenerateTask {
   const task: GenerateTask = {
     copywriting: project.description || '', contentArchiveId: project.contentArchiveId,
     contentNeedsStoryboard: project.contentNeedsStoryboard,
+    contentSavedAt: project.contentSavedAt,
+    contentGeneratedAt: project.contentGeneratedAt,
+    storyboardGeneratedAt: project.storyboardGeneratedAt,
     originalRequirements: project.customMaterials || '',
     contentPlan: project.contentPlan,
     stage2ArchiveId: project.stage2ArchiveId,
@@ -208,6 +211,9 @@ export const useTaskStore = defineStore('tasks', () => {
           copywriting: project.description ?? existing.copywriting,
           contentArchiveId: full.contentArchiveId ?? existing.contentArchiveId,
           contentNeedsStoryboard: full.contentNeedsStoryboard ?? existing.contentNeedsStoryboard,
+          contentSavedAt: full.contentSavedAt ?? existing.contentSavedAt,
+          contentGeneratedAt: full.contentGeneratedAt ?? existing.contentGeneratedAt,
+          storyboardGeneratedAt: full.storyboardGeneratedAt ?? existing.storyboardGeneratedAt,
           contentPlan: full.contentPlan ?? existing.contentPlan,
           stage2ArchiveId: full.stage2ArchiveId ?? existing.stage2ArchiveId })
         return existing

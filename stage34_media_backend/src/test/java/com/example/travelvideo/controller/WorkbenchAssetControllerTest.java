@@ -27,6 +27,26 @@ import static org.mockito.Mockito.verify;
 
 class WorkbenchAssetControllerTest {
     @Test
+    void catalogAcceptsOptionalKeywordAndKeepsExistingFilterParameters() throws Exception {
+        AssetCatalogService catalog = mock(AssetCatalogService.class);
+        var result = Map.<String, Object>of("total", 1, "items", List.of(Map.of("name", "南浔夕照.jpg")));
+        when(catalog.catalog(0, 24, "image", "UNREVIEWED", true, "REAL", "南浔 夕照")).thenReturn(result);
+        when(catalog.catalog(0, 40, null, null, false, null, null)).thenReturn(Map.of("total", 705, "items", List.of()));
+        var controller = new WorkbenchAssetController(mock(AssetRepository.class), new AssetLicenseService(), catalog,
+                mock(ProjectRepository.class), mock(ComplianceRecordRepository.class), "", "./data");
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller).build();
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/assets/catalog")
+                .param("q", "南浔 夕照").param("size", "24").param("type", "image").param("origin", "REAL")
+                .param("license", "UNREVIEWED").param("recent", "true"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.total").value(1));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/assets/catalog"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.total").value(705));
+        verify(catalog).catalog(0, 24, "image", "UNREVIEWED", true, "REAL", "南浔 夕照");
+    }
+
+    @Test
     void authorizationRequiresReviewerTokenAndEvidence() {
         AssetRepository assets = mock(AssetRepository.class);
         ComplianceRecordRepository records = mock(ComplianceRecordRepository.class);

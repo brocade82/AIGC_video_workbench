@@ -100,7 +100,7 @@ public class Project {
     private Boolean renderOutdated = false;
 
     /**
-     * 项目描述
+     * 内容策划页独立保存的完整文案；逐镜文案编辑不反向覆盖此字段。
      */
     @Column(columnDefinition = "TEXT")
     private String description;
@@ -111,6 +111,10 @@ public class Project {
     private String contentPlanJson;
     private Boolean contentNeedsStoryboard;
     private String contentArchiveId;
+    /** 独立于媒体更新时间；旧项目没有可靠记录时保持为空。 */
+    private LocalDateTime contentSavedAt;
+    private LocalDateTime contentGeneratedAt;
+    private LocalDateTime storyboardGeneratedAt;
 
     /** Current storyboard scheme's Stage2 archive; earlier schemes remain in the project archive. */
     private String stage2ArchiveId;

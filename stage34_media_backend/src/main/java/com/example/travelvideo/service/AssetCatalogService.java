@@ -9,12 +9,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.text.Normalizer;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -37,6 +39,13 @@ public class AssetCatalogService {
     }
 
     public Map<String, Object> catalog(int page, int size, String type, String license, boolean recent, String origin) {
+        return catalog(page, size, type, license, recent, origin, null);
+    }
+
+    public Map<String, Object> catalog(int page, int size, String type, String license, boolean recent, String origin, String query) {
+        if (query != null && query.length() > 200) throw new IllegalArgumentException("搜索关键词不能超过 200 个字符");
+        String normalizedQuery = normalizeSearchText(query);
+        List<String> keywords = normalizedQuery.isBlank() ? List.of() : List.of(normalizedQuery.split("(?U)\\s+"));
         String originFilter = origin == null || origin.isBlank() ? null : AssetProvenance.normalize(origin);
         List<Map<String, Object>> all = entries();
 
@@ -65,6 +74,7 @@ public class AssetCatalogService {
                         && !Boolean.TRUE.equals(item.get("reviewed")))
                         || license.equalsIgnoreCase(String.valueOf(item.get("licenseStatus"))))
                 .filter(item -> !recent || item.get("recentAt") != null)
+                .filter(item -> matchesKeywords(item, keywords))
                 .sorted(Comparator.comparing((Map<String, Object> item) -> (LocalDateTime) item.get("recentAt"),
                         Comparator.nullsLast(Comparator.reverseOrder()))
                         .thenComparing(item -> String.valueOf(item.get("id"))))
@@ -82,6 +92,19 @@ public class AssetCatalogService {
         response.put("page", safePage);
         response.put("size", safeSize);
         return response;
+    }
+
+    private boolean matchesKeywords(Map<String, Object> item, List<String> keywords) {
+        if (keywords.isEmpty()) return true;
+        // AI 图片的 description 已保存原始生成提示词；分区和授权信息不参与文本匹配。
+        String text = normalizeSearchText(String.join("\n",
+                Objects.toString(item.get("name"), ""), Objects.toString(item.get("description"), ""),
+                Objects.toString(item.get("source"), ""), Objects.toString(item.get("sourceUrl"), "")));
+        return keywords.stream().allMatch(text::contains);
+    }
+
+    private static String normalizeSearchText(String value) {
+        return value == null ? "" : Normalizer.normalize(value, Normalizer.Form.NFKC).strip().toLowerCase(Locale.ROOT);
     }
 
     private List<Map<String, Object>> entries() {

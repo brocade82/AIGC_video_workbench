@@ -442,7 +442,7 @@ async function submit() {
             </el-select>
             <span v-if="form.musicProvider !== 'none'" class="field-help">{{ mediaOptions?.musicProviders.find(option => option.id === form.musicProvider)?.description }}</span>
           </el-form-item>
-          <el-form-item v-if="form.musicProvider !== 'none'" label="背景音乐描述（可选）" class="last-field"><el-input v-model="form.musicPrompt" type="textarea" :rows="2" maxlength="300" placeholder="例如：轻柔的国风音乐，以古筝为主；留空则自动推荐" /></el-form-item>
+          <el-form-item v-if="form.musicProvider !== 'none'" label="背景音乐描述（可选）" class="last-field"><el-input v-model="form.musicPrompt" type="textarea" :rows="2" maxlength="300" placeholder="例如：轻柔国风音乐，以古筝为主；留空根据各镜头配乐、情绪和时长自动推荐" /></el-form-item>
           <p v-else class="field-help music-note">不额外生成背景音乐时，有原生音轨的视频片段仍会保留原声。</p>
         </fieldset>
       </el-form>

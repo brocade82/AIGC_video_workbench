@@ -1,0 +1,7 @@
+{
+  "maxFileMegabytes": 20,
+  "backupCount": 5,
+  "retentionDays": 7,
+  "maxTotalMegabytes": 200,
+  "maintenanceIntervalSeconds": 60
+}

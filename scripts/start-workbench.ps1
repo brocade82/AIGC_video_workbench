@@ -27,6 +27,13 @@ $env:PYTHONUNBUFFERED = '1'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 $OutputEncoding = [Console]::OutputEncoding
+. (Join-Path $PSScriptRoot 'workbench-build.ps1')
+. (Join-Path $PSScriptRoot 'workbench-logs.ps1')
+$script:ServiceConnectionErrors = @{}
+
+if ($CheckOnly -and ($Component -or $LogComponent -or $StopOnly)) {
+    throw '-CheckOnly 不能与 -Component、-LogComponent 或 -StopOnly 同时使用。'
+}
 
 function Find-CommandPath([string[]]$Names) {
     foreach ($name in $Names) {
@@ -119,13 +126,8 @@ function Start-Component {
             $java = Get-JavaPath
             $env:JAVA_HOME = Split-Path -Parent (Split-Path -Parent $java)
             $env:PATH = (Join-Path $env:JAVA_HOME 'bin') + ';' + $env:PATH
-            if (-not (Test-Path -LiteralPath $Jar)) {
-                $maven = Get-MavenPath
-                Write-Host '首次运行：打包阶段三四后端……'
-                & $maven '-o' 'package' '-DskipTests'
-                if ($LASTEXITCODE -ne 0) { Invoke-Checked $maven @('package', '-DskipTests') }
-                if (-not (Test-Path -LiteralPath $Jar)) { throw "未生成后端 JAR：$Jar" }
-            }
+            Ensure-BackendJar -BackendPath $BackendDir -JarPath $Jar `
+                -StatePath (Join-Path $RuntimeDir 'Backend.build.json')
             if ($CloudMode -in @('OldAndNew', 'All')) {
                 Set-DefaultSetting 'COMFYUI_CLOUD_BASE_URL' 'http://127.0.0.1:18189'
             }
@@ -149,15 +151,19 @@ function Start-Component {
 function Test-ServiceReady($Service) {
     try {
         $response = Invoke-WebRequest -UseBasicParsing -Uri $Service.Url -TimeoutSec 1
-        if ($Service.Id -eq 'Frontend') { return $response.Content -match 'vite' }
-        $body = $response.Content | ConvertFrom-Json
-        if ($body -is [string]) { $body = $body | ConvertFrom-Json }
-        switch ($Service.Id) {
-            'Stage2' { return $body.status -eq 'ok' -and [bool]$body.schema_version }
-            'Backend' { return $body.service -eq 'travel-video-workbench' }
-            default { return [bool]$body.system.comfyui_version }
+        if ($Service.Id -eq 'Frontend') { $ready = $response.Content -match 'vite' }
+        else {
+            $body = $response.Content | ConvertFrom-Json
+            if ($body -is [string]) { $body = $body | ConvertFrom-Json }
+            $ready = switch ($Service.Id) {
+                'Stage2' { $body.status -eq 'ok' -and [bool]$body.schema_version }
+                'Backend' { $body.service -eq 'travel-video-workbench' }
+                default { [bool]$body.system.comfyui_version }
+            }
         }
-    } catch { return $false }
+        $script:ServiceConnectionErrors[$Service.Id] = if ($ready) { '' } else { '响应不符合预期的服务格式' }
+        return $ready
+    } catch { $script:ServiceConnectionErrors[$Service.Id] = $_.Exception.Message; return $false }
 }
 
 function Test-PortListening([int]$Port) {
@@ -177,7 +183,9 @@ function Get-Worker($Service) {
         if ($command -match '-EncodedCommand\s+"?([A-Za-z0-9+/=]+)') {
             $command = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1])).Replace("''", "'")
         }
-        if ($command -and $command.IndexOf($PSCommandPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        $workerPath = Join-Path $PSScriptRoot 'workbench-worker.ps1'
+        if ($command -and ($command.IndexOf($PSCommandPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $command.IndexOf($workerPath, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
             return $process
         }
     } catch { }
@@ -200,8 +208,9 @@ function Launch-Worker($Service) {
         # SSH needs a visible console for passwords and first-use host-key confirmation.
         $options.WindowStyle = 'Normal'
     } else {
-        $options.RedirectStandardOutput = Join-Path $RuntimeDir ($Service.Id + '.out.log')
-        $options.RedirectStandardError = Join-Path $RuntimeDir ($Service.Id + '.err.log')
+        $options.ArgumentList = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+            '-File', ('"' + (Join-Path $PSScriptRoot 'workbench-worker.ps1') + '"'),
+            '-Component', $Service.Id, '-CloudMode', $CloudMode)
     }
     $process = Start-Process @options
     @{
